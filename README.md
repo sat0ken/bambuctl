@@ -29,13 +29,28 @@ Bambu Lab のプリンタ(A1 mini を想定)へ、Bambu Studio を開かずに�
 
 ### インストール
 
-Go 1.24 以上が必要です。
+**ビルド済みのバイナリを使う場合**: [Releases](https://github.com/sat0ken/bambuctl/releases) から OS に合ったファイルをダウンロードして展開し、`bambuctl`(Windows は `bambuctl.exe`)を PATH の通った場所に置いてください。
+
+| OS | ファイル |
+|---|---|
+| macOS(Apple シリコン) | `bambuctl_<版>_darwin_arm64.tar.gz` |
+| macOS(Intel) | `bambuctl_<版>_darwin_amd64.tar.gz` |
+| Windows | `bambuctl_<版>_windows_amd64.zip` |
+| Linux | `bambuctl_<版>_linux_amd64.tar.gz` / `linux_arm64` |
+
+macOS では署名していないため、ブラウザでダウンロードしたものは初回に「開発元を確認できない」と止められます。展開したあとに次を実行してください。
+
+```sh
+xattr -d com.apple.quarantine bambuctl
+```
+
+**Go で入れる場合**: Go 1.24 以上で次を実行します。
 
 ```sh
 go install github.com/sat0ken/bambuctl@latest
 ```
 
-`$(go env GOPATH)/bin/bambuctl` ができます。
+`bambuctl version` で版を確認できます。
 
 ### 設定ファイル(YAML)
 
@@ -147,6 +162,19 @@ Bambu のプリンタは、FTP のデータ通路も TLS で暗号化して送�
 ## ライセンス
 
 [MIT](LICENSE)
+
+## リリースの作り方
+
+GitHub Actions(`.github/workflows/ci.yml`)が、プッシュとプルリクエストのたびにテストし、macOS / Windows / Linux 向けのバイナリを作ります。できたものは Actions の実行結果の Artifacts から取れます。
+
+`v` で始まるタグをプッシュすると、同じバイナリを添えた GitHub のリリースを作ります。
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+手元で同じものを作るには `scripts/build.sh v0.1.0` を実行します(`dist/` にできます)。
 
 ## テスト
 
