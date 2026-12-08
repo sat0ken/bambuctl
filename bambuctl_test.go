@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"flag"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -293,19 +292,25 @@ func TestVerboseShowsSteps(t *testing.T) {
 	t.Setenv("BAMBU_HOST", "127.0.0.1")
 	t.Setenv("BAMBU_ACCESS_CODE", testCode)
 	t.Cleanup(func() { verbose = false })
-	r, w, _ := os.Pipe()
-	stderr := os.Stderr
-	os.Stderr = w
+	out := captureLive(t)
 	err := runStatus([]string{"-v"})
-	os.Stderr = stderr
-	w.Close()
-	out, _ := io.ReadAll(r)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"証明書: subject=\"CN=" + testSerial, "シリアル番号: " + testSerial + "(証明書から読み取り)", "購読の結果", "送信 device/" + testSerial + "/request", "受信 device/" + testSerial + "/report", "gcode_state=IDLE"} {
-		if !strings.Contains(string(out), want) {
+		if !strings.Contains(out.String(), want) {
 			t.Errorf("-v output lacks %q:\n%s", want, out)
 		}
 	}
+}
+
+// captureLive sends what the tool prints to stderr into a buffer, as if
+// stderr were not a terminal.
+func captureLive(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	saved := live
+	live = &liveLine{w: &buf, width: func() int { return 80 }}
+	t.Cleanup(func() { live = saved })
+	return &buf
 }

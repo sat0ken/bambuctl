@@ -162,7 +162,7 @@ func loadConfig(path string) (config, error) {
 		if b, err = os.ReadFile(old); err != nil {
 			return c, nil
 		}
-		fmt.Fprintf(os.Stderr, "注意: 古い場所の設定ファイル %s を読みました。%s へ移してください\n", old, path)
+		logf("注意: 古い場所の設定ファイル %s を読みました。%s へ移してください", old, path)
 		path, c.path = old, old
 	}
 	if err != nil {

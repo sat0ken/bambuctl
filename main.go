@@ -156,13 +156,15 @@ func main() {
 		os.Exit(0)
 	}
 	if err != nil {
+		live.done()
 		fmt.Fprintln(os.Stderr, "エラー:", err)
 		os.Exit(1)
 	}
 }
 
+// logf prints a message to stderr, above the progress line if one is up.
 func logf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	live.println(fmt.Sprintf(format, args...))
 }
 
 // verbose is set by -v.
@@ -170,7 +172,7 @@ var verbose bool
 
 func debugf(format string, args ...any) {
 	if verbose {
-		fmt.Fprintf(os.Stderr, "[詳細] "+format+"\n", args...)
+		live.println("[詳細] " + fmt.Sprintf(format, args...))
 	}
 }
 
@@ -278,9 +280,9 @@ func runPrint(args []string, start bool) error {
 		Host: cf.host, Port: ftpsPort, AccessCode: cf.code,
 		Modes: modes, Timeout: cf.timeout,
 		Progress: progressPrinter(began),
-		Logf:     func(f string, a ...any) { fmt.Fprintln(os.Stderr); logf(f, a...) },
+		Logf:     logf,
 	})
-	fmt.Fprintln(os.Stderr)
+	live.done()
 	if err != nil {
 		return fmt.Errorf("アップロードに失敗しました: %w", err)
 	}
@@ -342,8 +344,9 @@ func progressPrinter(began time.Time) func(sent, total int64) {
 		}
 		last = time.Now()
 		rate := float64(sent) / max(time.Since(began).Seconds(), 0.001)
-		fmt.Fprintf(os.Stderr, "\r送信中 %3d%%  %.1f / %.1f MB  %.0f KB/s ",
-			sent*100/max(total, 1), float64(sent)/1e6, float64(total)/1e6, rate/1e3)
+		percent := int(sent * 100 / max(total, 1))
+		info := fmt.Sprintf("%3d%%  %.1f / %.1f MB  %.0f KB/s", percent, float64(sent)/1e6, float64(total)/1e6, rate/1e3)
+		live.set(progressLine("送信中", percent, info, live.layoutWidth()), sent == total)
 	}
 }
 
@@ -480,18 +483,13 @@ func followPrint(p *printer) error {
 	signal.Notify(intr, os.Interrupt)
 	defer signal.Stop(intr)
 	seenBusy := false
-	lastLine := ""
 	for {
 		s, changed := p.snapshot()
 		if busyStates[s.GcodeState] {
 			seenBusy = true
-			line := fmt.Sprintf("%s  %d%%  レイヤー %d/%d  残り %d分", stateJa(s.GcodeState), s.Percent, s.Layer, s.TotalLayers, s.RemainingMin)
-			if line != lastLine {
-				fmt.Fprintf(os.Stderr, "\r%-60s", line)
-				lastLine = line
-			}
+			live.set(printLine(s, time.Now(), live.layoutWidth()), false)
 		} else if seenBusy && s.GcodeState != "" {
-			fmt.Fprintln(os.Stderr)
+			live.done()
 			logf("%s", formatStatus(s))
 			if s.GcodeState == "FAILED" {
 				return errors.New("印刷が失敗または中止されました")
@@ -501,18 +499,37 @@ func followPrint(p *printer) error {
 		select {
 		case <-changed:
 		case <-p.lost:
-			fmt.Fprintln(os.Stderr)
+			live.done()
 			return p.lostError()
 		case <-intr:
-			fmt.Fprintln(os.Stderr)
+			live.done()
 			logf("表示を終了します(印刷は続いています)")
 			return nil
 		case <-time.After(2 * time.Minute):
 			// The printer reports only on change; check now and then that
 			// the connection is still up.
 			if !p.client.IsConnected() {
+				live.done()
 				return errors.New("プリンタとの接続が切れました")
 			}
 		}
 	}
+}
+
+// printLine is the progress line of a running print:
+// 印刷中 RUNNING [=====>    ]  52%  レイヤー 38/73  残り 12分(15:42頃)
+func printLine(s status, now time.Time, width int) string {
+	info := fmt.Sprintf("%3d%%  レイヤー %d/%d", s.Percent, s.Layer, s.TotalLayers)
+	if s.RemainingMin > 0 {
+		end := now.Add(time.Duration(s.RemainingMin) * time.Minute)
+		info += fmt.Sprintf("  残り %s(%s頃)", formatMinutes(s.RemainingMin), end.Format("15:04"))
+	}
+	return progressLine(stateJa(s.GcodeState), s.Percent, info, width)
+}
+
+func formatMinutes(m int) string {
+	if m >= 60 {
+		return fmt.Sprintf("%d時間%02d分", m/60, m%60)
+	}
+	return fmt.Sprintf("%d分", m)
 }
