@@ -62,6 +62,7 @@ func (f *connFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.serial, "serial", "", "プリンタのシリアル番号(省略時は証明書から取得)")
 	fs.StringVar(&f.code, "code", "", "LANアクセスコード(シェル履歴に残るので環境変数か設定ファイルを推奨)")
 	fs.DurationVar(&f.timeout, "timeout", 30*time.Second, "通信のタイムアウト")
+	fs.BoolVar(&verbose, "v", false, "通信の詳細を表示する")
 }
 
 // resolve fills unset values from the environment and the config file.
@@ -86,14 +87,22 @@ func (f *connFlags) resolve() error {
 }
 
 func (f *connFlags) connect() (*printer, error) {
+	from := "設定で指定"
 	if f.serial == "" {
 		s, err := serialFromCert(f.host, mqttPort, f.timeout)
 		if err != nil {
 			return nil, fmt.Errorf("シリアル番号を取得できません。-serial で指定してください: %w", err)
 		}
 		f.serial = s
+		from = "証明書から読み取り"
 	}
-	return connectPrinter(f.host, mqttPort, f.serial, f.code, f.timeout)
+	debugf("シリアル番号: %s(%s)", f.serial, from)
+	p, err := connectPrinter(f.host, mqttPort, f.serial, f.code, f.timeout)
+	if err != nil {
+		return nil, err
+	}
+	p.serialFrom = from
+	return p, nil
 }
 
 // parse parses flags that may come before or after the positional arguments.
@@ -154,6 +163,15 @@ func main() {
 
 func logf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
+
+// verbose is set by -v.
+var verbose bool
+
+func debugf(format string, args ...any) {
+	if verbose {
+		fmt.Fprintf(os.Stderr, "[詳細] "+format+"\n", args...)
+	}
 }
 
 func parseTristate(flagName, yamlName, v string) error {
@@ -242,7 +260,7 @@ func runPrint(args []string, start bool) error {
 			return err
 		}
 		defer p.Close()
-		s, err := p.requestStatus(15 * time.Second)
+		s, err := p.requestStatus(min(15*time.Second, cf.timeout))
 		if err != nil {
 			return err
 		}
@@ -421,7 +439,7 @@ func runStatus(args []string) error {
 		return err
 	}
 	defer p.Close()
-	s, err := p.requestStatus(15 * time.Second)
+	s, err := p.requestStatus(min(15*time.Second, cf.timeout))
 	if err != nil {
 		return err
 	}
@@ -482,6 +500,9 @@ func followPrint(p *printer) error {
 		}
 		select {
 		case <-changed:
+		case <-p.lost:
+			fmt.Fprintln(os.Stderr)
+			return p.lostError()
 		case <-intr:
 			fmt.Fprintln(os.Stderr)
 			logf("表示を終了します(印刷は続いています)")
