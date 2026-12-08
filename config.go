@@ -68,6 +68,9 @@ func (a *amsList) UnmarshalYAML(n *yaml.Node) error {
 		if err := checkAMS(l); err != nil {
 			return err
 		}
+		if len(l) == 0 {
+			l = nil // [] means no AMS, the same as leaving it out
+		}
 		*a = l
 		return nil
 	}
