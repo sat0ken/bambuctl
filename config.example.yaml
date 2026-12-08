@@ -24,10 +24,21 @@ print:
   wait: false             # 終わるまで進捗を表示する                (false)
   ftp_data: auto          # FTPのデータ通路 auto / tls / clear      (auto)
 
-# スライスしていない3MFを自動でスライスするときの設定。
+# スライスしていないファイルを自動でスライスするときの設定。
 slicer:
   path: ""                # Bambu Studioの実行ファイル。"" なら自動で探す
                           #   macOS:   /Applications/BambuStudio.app/Contents/MacOS/BambuStudio
                           #   Windows: C:\Program Files\Bambu Studio\bambu-studio.exe
   timeout: 10m            # 1回のスライスにかけてよい時間                (10m)
   save: false             # スライス結果を元のファイルの隣に残す          (false)
+
+  # STL / OBJ / STEP と、プリンタ設定のない 3MF(形状だけのファイル)を
+  # スライスするときのプロファイル。Bambu Studio のプリセット名か、
+  # ユーザープリセットのファイル(.json)の場所。書かないと形状だけの
+  # ファイルはエラーになります。
+  machine: Bambu Lab A1 mini 0.4 nozzle   # プリンタ
+  process: 0.20mm Standard @BBL A1M       # プロセス
+  filaments:                              # フィラメント。色ごとに順に
+    - Bambu PLA Basic @BBL A1M
+  profiles_dir: ""        # BBL.json のあるディレクトリ。"" なら自動で探す
+                          #   例: ~/.config/BambuStudio/system

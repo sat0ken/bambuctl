@@ -337,7 +337,7 @@ func tristate(s string) int {
 }
 
 func subtaskName(file string) string {
-	for _, ext := range []string{".gcode.3mf", ".3mf", ".gcode"} {
+	for _, ext := range []string{".gcode.3mf", ".3mf", ".gcode", ".stl", ".obj", ".step", ".stp"} {
 		if strings.HasSuffix(strings.ToLower(file), ext) {
 			return file[:len(file)-len(ext)]
 		}

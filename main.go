@@ -24,6 +24,8 @@ const usage = `使い方:
 
 スライスされていない 3MF(Bambu Studio のプロジェクト)は、Bambu Studio を
 コマンドラインで呼び出して、プロジェクトの設定のままスライスしてから送ります。
+STL / OBJ / STEP と、プリンタ設定のない 3MF は、設定ファイルの slicer に書いた
+プロファイル(machine・process・filaments)でスライスします。
 
 接続先は -host / -serial / -code、環境変数 BAMBU_HOST / BAMBU_SERIAL /
 BAMBU_ACCESS_CODE、設定ファイルの順に探します。-serial を省くとプリンタの

@@ -37,6 +37,8 @@ func TestConfigCommandWritesLoadableFile(t *testing.T) {
 	want := defaultConfig()
 	want.Host, want.AccessCode, want.path = "192.168.1.50", "01234567", path
 	want.Slicer.Path = c.Slicer.Path // depends on this machine
+	want.Slicer.Machine, want.Slicer.Process = a1miniMachine, a1miniProcess
+	want.Slicer.Filaments = []string{a1miniFilament}
 	if !reflect.DeepEqual(c, want) {
 		t.Errorf("read back %+v\nwant         %+v", c, want)
 	}

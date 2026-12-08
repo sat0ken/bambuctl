@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -46,19 +47,41 @@ func fakeSlicer(args []string) int {
 		return 1
 	}
 	fmt.Println("[info] slicing", input)
-	zr, err := zip.OpenReader(input)
-	if err != nil {
-		fmt.Println(err)
-		return 1
-	}
-	defer zr.Close()
 	f, _ := os.Create(filepath.Join(dir, opt["--export-3mf"]))
 	zw := zip.NewWriter(f)
-	for _, e := range zr.File {
-		w, _ := zw.Create(e.Name)
-		r, _ := e.Open()
-		io.Copy(w, r)
-		r.Close()
+	if zr, err := zip.OpenReader(input); err == nil {
+		for _, e := range zr.File {
+			w, _ := zw.Create(e.Name)
+			r, _ := e.Open()
+			io.Copy(w, r)
+			r.Close()
+		}
+		zr.Close()
+	} else { // a mesh such as STL
+		w, _ := zw.Create("3D/3dmodel.model")
+		io.WriteString(w, "<model/>")
+	}
+	// Profiles passed on the command line end up in the project settings;
+	// here they are kept as they were given, for the tests to look at.
+	if opt["--load-settings"] != "" {
+		settings := map[string]any{}
+		for key, files := range map[string]string{"settings": opt["--load-settings"], "filaments": opt["--load-filaments"]} {
+			var loaded []any
+			for _, file := range strings.Split(files, ";") {
+				b, err := os.ReadFile(file)
+				if err != nil {
+					fmt.Println("[error] can not find setting file:", file)
+					result(-2, "can not find setting file")
+					return 1
+				}
+				var p any
+				json.Unmarshal(b, &p)
+				loaded = append(loaded, p)
+			}
+			settings[key] = loaded
+		}
+		w, _ := zw.Create(projectSettingsPath)
+		json.NewEncoder(w).Encode(settings)
 	}
 	w, _ := zw.Create("Metadata/plate_" + opt["--slice"] + ".gcode")
 	io.WriteString(w, "; sliced by fake slicer\nG28\n")
