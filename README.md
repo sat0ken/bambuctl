@@ -1,0 +1,185 @@
+# bambuctl
+
+Bambu Lab のプリンタ(A1 mini を想定)へ、Bambu Studio を開かずにコマンドでファイルを送って印刷するツールです。同じ LAN 内のプリンタに直接つなぎ、クラウドは使いません。
+
+通信の手順は [bambuddy](https://github.com/maziggy/bambuddy) の実装を参考にしました(コードは流用せず、Go で書き直しています)。
+
+1. MQTT(8883番、TLS)でプリンタの状態を確認する。印刷中なら何も送らずに止める
+2. FTPS(990番)で SD カードの直下にファイルを送る
+3. MQTT で `project_file` コマンドを送り、印刷を始める
+
+## 準備
+
+### プリンタ側
+
+1. 設定 → ネットワーク → **LAN Only Mode** をオン
+2. **Developer Mode(開発者モード)** をオン(LAN Only Mode をオンにすると出てきます)
+3. 同じ画面の **アクセスコード**(8桁)と **IPアドレス** を控える
+4. SD カードを入れておく
+
+開発者モードがオフだと、状態は読めても印刷の指示が通りません。オンにするとクラウド経由の機能(Bambu Handy など)は使えなくなります。
+
+### 印刷するファイル
+
+渡せるのは Bambu Studio の 3MF です。
+
+- **スライス済みの `.gcode.3mf`**(「スライス済みプレートファイルをエクスポート」で保存したもの): そのまま送ります。
+- **スライスしていないプロジェクトの `.3mf`**(Bambu Studio で「プロジェクトを保存」したもの): 手元の Bambu Studio をコマンドラインで呼び出して自動でスライスしてから送ります。詳しくは「[自動スライス](#自動スライス)」を見てください。
+- STL / OBJ / STEP はプリンタやフィラメントの設定を持たないので扱えません。Bambu Studio で開いて設定を選び、プロジェクトとして保存してください。
+
+### インストール
+
+**ビルド済みのバイナリを使う場合**: [Releases](https://github.com/sat0ken/bambuctl/releases) から OS に合ったファイルをダウンロードして展開し、`bambuctl`(Windows は `bambuctl.exe`)を PATH の通った場所に置いてください。
+
+| OS | ファイル |
+|---|---|
+| macOS(Apple シリコン) | `bambuctl_<版>_darwin_arm64.tar.gz` |
+| macOS(Intel) | `bambuctl_<版>_darwin_amd64.tar.gz` |
+| Windows | `bambuctl_<版>_windows_amd64.zip` |
+| Linux | `bambuctl_<版>_linux_amd64.tar.gz` / `linux_arm64` |
+
+macOS では署名していないため、ブラウザでダウンロードしたものは初回に「開発元を確認できない」と止められます。展開したあとに次を実行してください。
+
+```sh
+xattr -d com.apple.quarantine bambuctl
+```
+
+**Go で入れる場合**: Go 1.24 以上で次を実行します。
+
+```sh
+go install github.com/sat0ken/bambuctl@latest
+```
+
+`bambuctl version` で版を確認できます。
+
+### 設定ファイル(YAML)
+
+接続先と、`print` のオプションの既定値を YAML で書いておけます。置き場所は OS によって変わり、`bambuctl` を引数なしで実行すると表示されます(Linux: `~/.config/bambuctl/config.yaml`、macOS: `~/Library/Application Support/bambuctl/config.yaml`、Windows: `%AppData%\bambuctl\config.yaml`)。全項目の説明付きの例が [config.example.yaml](config.example.yaml) にあります。
+
+```yaml
+host: 192.168.1.50
+access_code: "12345678"
+serial: ""
+
+print:
+  plate: 1
+  ams: [0, 2]        # AMS lite のスロット。外部スプールなら書かないか []
+  bed_level: auto
+  timelapse: false
+  wait: true
+```
+
+- `serial` は空のままでかまいません。プリンタが TLS で示す証明書から読み取ります。読み取れない場合は、プリンタの画面(設定 → デバイス)に出るシリアル番号を書いてください。
+- `print:` の値はコマンドラインのオプションの既定値になります。**コマンドラインで指定した値が優先**です(例: 設定ファイルが `ams: [0, 2]` でも `-ams none` で外部スプール、`-plate 2` で2枚目)。
+- `ams` は `[0, 2]` のほかに `0,2` や `none` とも書けます。
+- 書き間違えたキー(`palte` など)や不正な値はエラーで知らせます。
+- `-config FILE` で別の設定ファイルを使えます。フィラメントの割り当てが決まっている作品ごとに用意しておく、といった使い方もできます。
+
+```bash
+bambuctl print -config ~/bambu/two-color.yaml keychain.gcode.3mf
+```
+
+接続先は環境変数 `BAMBU_HOST` / `BAMBU_ACCESS_CODE` / `BAMBU_SERIAL` や、`-host` / `-code` / `-serial` でも指定できます(フラグ → 環境変数 → 設定ファイルの順に優先)。アクセスコードを `-code` で渡すとシェルの履歴に残るので注意してください。`access_code` は引用符で囲んでおくと確実です。
+
+## 使い方
+
+```sh
+bambuctl print benchy.gcode.3mf            # 送って印刷開始
+bambuctl print benchy.gcode.3mf -wait      # 終わるまで進捗を表示(Ctrl+C で表示だけ終了)
+bambuctl print box.gcode.3mf -plate 2      # 2枚目のプレートを印刷
+bambuctl print box.3mf                     # スライスしていないプロジェクトも、スライスして印刷
+bambuctl print box.3mf -save-sliced        # スライス結果を box.gcode.3mf として隣に残す
+bambuctl slice box.3mf                     # スライスだけ(box.gcode.3mf ができる)
+bambuctl upload benchy.gcode.3mf           # SD カードへ送るだけ
+bambuctl status                            # 状態を表示
+bambuctl status -wait                      # 印刷中なら終わるまで進捗を表示
+bambuctl pause / resume / stop             # 一時停止・再開・中止
+```
+
+### print のオプション
+
+| オプション | 既定値 | 内容 |
+|---|---|---|
+| `-plate N` | 1 | 印刷するプレート番号 |
+| `-ams 0,2` | なし | AMS lite を使う。3MF のフィラメント順に、使うスロット(0〜3)をカンマ区切りで。`-1` は使わない、`254` は外部スプール。なし(`none`)なら外部スプールで印刷 |
+| `-bed-level` | auto | ベッドレベリング `auto` / `on` / `off` |
+| `-flow-cali` | auto | 流量キャリブレーション `auto` / `on` / `off` |
+| `-vibration-cali` | true | 振動補正。省くときは `-vibration-cali=false` |
+| `-timelapse` | false | タイムラプスを撮る |
+| `-name` | 元の名前 | SD カード上のファイル名 |
+| `-ftp-data` | auto | FTP のデータ通路。下を参照 |
+| `-wait` | false | 終わるまで進捗を表示 |
+| `-timeout` | 30s | 通信のタイムアウト |
+| `-save-sliced` | false | スライスした場合、結果を元のファイルの隣に `.gcode.3mf` で残す(設定ファイルでは `slicer.save`) |
+| `-config` | 上記の場所 | 設定ファイル |
+
+「既定値」は設定ファイルに書かなかったときの値です。`-name`、`-timeout`、`-config` 以外は設定ファイルの `print:` に書けます(キー名は `bed_level` のようにハイフンをアンダースコアにしたもの)。
+
+オプションはファイル名の前でも後ろでもかまいません。
+
+## 自動スライス
+
+スライスしていない 3MF を `print` / `upload` / `slice` に渡すと、Bambu Studio を画面なしで呼び出してスライスします(bambuddy と同じ方法です)。
+
+```
+bambu-studio --slice <プレート番号> --outputdir <一時ディレクトリ> --export-3mf box.gcode.3mf box.3mf
+```
+
+- **プロジェクトに保存された設定のまま**スライスします(プリンタ、ノズル、プロセス、フィラメント、サポートなど)。Bambu Studio の画面で「プレートをスライス」したのと同じ結果になるはずです。設定を変えたいときは Bambu Studio で変えてプロジェクトを保存し直してください。
+- スライスするのは `-plate` で指定したプレートだけです。
+- Bambu Studio はふつうの場所にインストールされていれば自動で見つけます(macOS: `/Applications/BambuStudio.app`、Windows: `C:\Program Files\Bambu Studio`、Linux: `bambu-studio` コマンド)。見つからない場合は設定ファイルに場所を書きます。
+
+```yaml
+slicer:
+  path: /Applications/BambuStudio.app/Contents/MacOS/BambuStudio
+  timeout: 10m    # 1回のスライスにかけてよい時間
+  save: false     # true でスライス結果を元のファイルの隣に残す
+```
+
+- スライスに失敗したときは、Bambu Studio が出した理由(「プレートに何も載っていない」など)とログの末尾を表示し、何も送りません。
+- コマンドラインでスライスすると、プレートのサムネイル画像は作られません。そのため、プリンタの画面にプレビューが出ないことがあります。印刷そのものには影響しません。
+
+### プリンタ機種の確認
+
+3MF にはどのプリンタ用に設定したかが記録されています。ほかの機種(X1C など)用のファイルを A1 mini で印刷すると、造形範囲の外へヘッドを動かすおそれがあります。そのため、機種が合わないファイルは、スライス済みかどうかにかかわらず送りません。
+
+```yaml
+printer_model: "Bambu Lab A1 mini"   # 既定値。"" にすると確認しない
+```
+
+## A1 / A1 mini の FTP について
+
+Bambu のプリンタは、FTP のデータ通路も TLS で暗号化して送るのが基本です。ところが A1 / A1 mini はファームウェアによって、暗号化したデータ通路で止まったり失敗したりし、暗号化しない通路(PROT C)なら通ることがあります(bambuddy でも同じ対処をしています)。
+
+`-ftp-data auto`(既定)では TLS → 平文の順に試し、うまくいった方式をプリンタごとに覚えて、次からはそれを先に使います。決め打ちしたいときは `-ftp-data tls` か `-ftp-data clear` を指定してください。平文でもログイン(制御通路)は TLS のままで、アクセスコードは暗号化されます。
+
+## 注意
+
+- 印刷中・一時停止中・準備中のプリンタには送りません。A1 mini は使用中に印刷指示を受けると、実行中の印刷が中止されることがあるためです。
+- 同じ名前のファイルが SD カードにあれば上書きされます。
+- プリンタの証明書は検証していません(Bambu の独自 CA で発行され、IP アドレスでは検証できないため。Bambu Studio や bambuddy も同様)。信頼できる LAN 内で使ってください。
+
+## ライセンス
+
+[MIT](LICENSE)
+
+## リリースの作り方
+
+GitHub Actions(`.github/workflows/ci.yml`)が、プッシュとプルリクエストのたびにテストし、macOS / Windows / Linux 向けのバイナリを作ります。できたものは Actions の実行結果の Artifacts から取れます。
+
+`v` で始まるタグをプッシュすると、同じバイナリを添えた GitHub のリリースを作ります。
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+手元で同じものを作るには `scripts/build.sh v0.1.0` を実行します(`dist/` にできます)。
+
+## テスト
+
+実機がなくても、テストの中で偽のプリンタ(FTPS サーバと MQTT ブローカー)を立てて、アップロードから印刷開始・完了までを確認します。
+
+```sh
+go test ./...
+```
