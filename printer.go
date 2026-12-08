@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +46,7 @@ func serialFromCert(host, port string, timeout time.Duration) (string, error) {
 		return "", errors.New("プリンタが証明書を返しませんでした")
 	}
 	cn := strings.TrimSpace(certs[0].Subject.CommonName)
+	debugf("証明書: subject=%q issuer=%q", certs[0].Subject.String(), certs[0].Issuer.String())
 	if !serialRe.MatchString(cn) {
 		return "", fmt.Errorf("証明書の名前 %q はシリアル番号に見えません", cn)
 	}
@@ -79,6 +81,14 @@ type printer struct {
 	fields  map[string]any // merged "print" fields; A1/P1 send deltas
 	changed chan struct{}  // closed and replaced on every report
 	replies chan startReply
+	reports int // messages received on the report topic
+
+	// serialFrom says where the serial number came from, for messages.
+	serialFrom string
+
+	lostOnce sync.Once
+	lost     chan struct{} // closed when the broker drops the connection
+	lostErr  error
 }
 
 func connectPrinter(host, port, serial, accessCode string, timeout time.Duration) (*printer, error) {
@@ -87,11 +97,13 @@ func connectPrinter(host, port, serial, accessCode string, timeout time.Duration
 		fields:  map[string]any{},
 		changed: make(chan struct{}),
 		replies: make(chan startReply, 4),
+		lost:    make(chan struct{}),
 	}
 	id := make([]byte, 4)
 	rand.Read(id)
+	broker := "ssl://" + net.JoinHostPort(host, port)
 	opts := mqtt.NewClientOptions().
-		AddBroker("ssl://" + net.JoinHostPort(host, port)).
+		AddBroker(broker).
 		SetClientID("bambuctl-" + hex.EncodeToString(id)).
 		SetUsername("bblp").
 		SetPassword(accessCode).
@@ -100,14 +112,33 @@ func connectPrinter(host, port, serial, accessCode string, timeout time.Duration
 		SetAutoReconnect(false).
 		SetConnectRetry(false).
 		SetKeepAlive(30 * time.Second).
-		SetConnectTimeout(timeout)
+		SetConnectTimeout(timeout).
+		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
+			debugf("MQTT: 接続が切れました: %v", err)
+			p.lostOnce.Do(func() {
+				p.lostErr = err
+				close(p.lost)
+			})
+		})
 	p.client = mqtt.NewClient(opts)
+	debugf("MQTT: %s に接続します(ユーザー bblp)", broker)
 	if err := wait(p.client.Connect(), timeout); err != nil {
 		return nil, fmt.Errorf("MQTTに接続できません(アクセスコード、LANモード、開発者モードを確認してください): %w", err)
 	}
-	if err := wait(p.client.Subscribe(p.reportTopic(), 0, p.onReport), timeout); err != nil {
+	debugf("MQTT: 接続しました。%s を購読します", p.reportTopic())
+	tok := p.client.Subscribe(p.reportTopic(), 0, p.onReport)
+	if err := wait(tok, timeout); err != nil {
 		p.client.Disconnect(0)
 		return nil, fmt.Errorf("MQTTの購読に失敗: %w", err)
+	}
+	if st, ok := tok.(*mqtt.SubscribeToken); ok {
+		for topic, code := range st.Result() {
+			debugf("MQTT: 購読の結果 %s: 0x%02x", topic, code)
+			if code == 0x80 {
+				p.client.Disconnect(0)
+				return nil, fmt.Errorf("プリンタが %s の購読を拒否しました。シリアル番号 %s が正しいか確認してください", topic, serial)
+			}
+		}
 	}
 	return p, nil
 }
@@ -125,11 +156,24 @@ func (p *printer) requestTopic() string { return "device/" + p.serial + "/reques
 func (p *printer) Close() { p.client.Disconnect(250) }
 
 func (p *printer) onReport(_ mqtt.Client, m mqtt.Message) {
+	p.mu.Lock()
+	p.reports++
+	p.mu.Unlock()
 	var msg struct {
 		Print map[string]any `json:"print"`
 	}
-	if json.Unmarshal(m.Payload(), &msg) != nil || msg.Print == nil {
+	if err := json.Unmarshal(m.Payload(), &msg); err != nil || msg.Print == nil {
+		debugf("MQTT: 受信 %s %dバイト(printなし): %s", m.Topic(), len(m.Payload()), truncate(string(m.Payload()), 300))
 		return
+	}
+	if verbose {
+		keys := make([]string, 0, len(msg.Print))
+		for k := range msg.Print {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		debugf("MQTT: 受信 %s %dバイト command=%v gcode_state=%v result=%v reason=%v キー=%v",
+			m.Topic(), len(m.Payload()), msg.Print["command"], msg.Print["gcode_state"], msg.Print["result"], msg.Print["reason"], keys)
 	}
 	if msg.Print["command"] == "project_file" {
 		if r, ok := msg.Print["result"]; ok {
@@ -193,21 +237,59 @@ func flt(v any) float64 {
 
 func num(v any) int { return int(flt(v)) }
 
+// publish sends a request. It uses QoS 0, as Home Assistant's Bambu Lab
+// integration does: whether the printer acted on it shows in its reports,
+// and some firmwares have been seen not to acknowledge QoS 1 requests.
 func (p *printer) publish(payload any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	return wait(p.client.Publish(p.requestTopic(), 1, false, b), 10*time.Second)
+	debugf("MQTT: 送信 %s: %s", p.requestTopic(), truncate(string(b), 300))
+	if err := wait(p.client.Publish(p.requestTopic(), 0, false, b), 10*time.Second); err != nil {
+		return fmt.Errorf("プリンタへ要求を送れません: %w", err)
+	}
+	return nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+// lostError explains a dropped connection.
+func (p *printer) lostError() error {
+	return fmt.Errorf("プリンタに接続を切られました(%v)。シリアル番号 %s(%s)が違うと切られることがあります。プリンタの画面のシリアル番号と比べてください", p.lostErr, p.serial, p.serialFrom)
+}
+
+// silentError explains why no report came.
+func (p *printer) silentError(waited time.Duration) error {
+	p.mu.Lock()
+	n := p.reports
+	p.mu.Unlock()
+	if n > 0 {
+		return fmt.Errorf("プリンタから%d件届きましたが、状態(gcode_state)が含まれていません。-v を付けて実行し、内容を確認してください", n)
+	}
+	return fmt.Errorf("プリンタから何も届きません(%.0f秒待ちました)。次を確認してください:\n"+
+		"  1. シリアル番号 %s(%s)が、プリンタの画面(設定 → デバイス)の表示と同じか\n"+
+		"  2. プリンタで LAN Only Mode と開発者モードがオンになっているか\n"+
+		"-v を付けて実行すると、通信の詳細を表示します", waited.Seconds(), p.serial, p.serialFrom)
 }
 
 // requestStatus asks the printer for a full report and waits until it has
-// told us its gcode_state.
+// told us its gcode_state. The request is repeated now and then in case one
+// is lost.
 func (p *printer) requestStatus(timeout time.Duration) (status, error) {
-	if err := p.publish(map[string]any{"pushing": map[string]any{"sequence_id": "0", "command": "pushall"}}); err != nil {
+	pushall := map[string]any{"pushing": map[string]any{"sequence_id": "0", "command": "pushall"}}
+	if err := p.publish(pushall); err != nil {
 		return status{}, err
 	}
+	began := time.Now()
 	deadline := time.After(timeout)
+	resend := time.NewTicker(5 * time.Second)
+	defer resend.Stop()
 	for {
 		s, changed := p.snapshot()
 		if s.GcodeState != "" {
@@ -215,8 +297,14 @@ func (p *printer) requestStatus(timeout time.Duration) (status, error) {
 		}
 		select {
 		case <-changed:
+		case <-p.lost:
+			return s, p.lostError()
+		case <-resend.C:
+			if err := p.publish(pushall); err != nil {
+				return s, err
+			}
 		case <-deadline:
-			return s, errors.New("プリンタから状態が届きません。シリアル番号(-serial)と、プリンタの開発者モードを確認してください")
+			return s, p.silentError(time.Since(began))
 		}
 	}
 }
@@ -332,6 +420,8 @@ func (p *printer) startPrint(j printJob, timeout time.Duration) error {
 			}
 			return fmt.Errorf("プリンタが印刷を拒否しました: result=%s reason=%s", r.Result, r.Reason)
 		case <-changed:
+		case <-p.lost:
+			return p.lostError()
 		case <-deadline:
 			return errors.New("印刷開始の応答が届きません。プリンタの画面を確認してください")
 		}

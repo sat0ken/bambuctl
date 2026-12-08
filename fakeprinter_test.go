@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -222,8 +224,17 @@ type fakeBroker struct {
 	ftps  *fakeFTPS
 	state string
 
+	// kickWrongSerial drops a client that publishes to another printer's
+	// request topic; otherwise such requests are ignored silently.
+	kickWrongSerial atomic.Bool
+
+	// progress tracks the simulated print after a project_file, so a test
+	// can wait until its reports stop before starting another print.
+	progress sync.WaitGroup
+
 	mu       sync.Mutex
 	commands []map[string]any
+	qos      []byte // QoS of every request received
 }
 
 func startFakeBroker(t *testing.T, cert tls.Certificate, ftps *fakeFTPS, state string) *fakeBroker {
@@ -242,6 +253,9 @@ func startFakeBroker(t *testing.T, cert tls.Certificate, ftps *fakeFTPS, state s
 	b := &fakeBroker{srv: srv, ln: ln, ftps: ftps, state: state}
 	report := "device/" + testSerial + "/report"
 	err = srv.Subscribe("device/"+testSerial+"/request", 1, func(_ *mochi.Client, _ packets.Subscription, pk packets.Packet) {
+		b.mu.Lock()
+		b.qos = append(b.qos, pk.FixedHeader.Qos)
+		b.mu.Unlock()
 		var msg map[string]map[string]any
 		if json.Unmarshal(pk.Payload, &msg) != nil {
 			return
@@ -270,12 +284,25 @@ func startFakeBroker(t *testing.T, cert tls.Certificate, ftps *fakeFTPS, state s
 			return
 		}
 		pub(map[string]any{"print": map[string]any{"command": "project_file", "result": "success", "sequence_id": "20000"}})
+		b.progress.Add(1)
 		go func() {
+			defer b.progress.Done()
 			for i, st := range []string{"PREPARE", "RUNNING", "RUNNING", "FINISH"} {
 				time.Sleep(20 * time.Millisecond)
 				pub(map[string]any{"print": map[string]any{"gcode_state": st, "mc_percent": min(i*50, 100), "layer_num": min(i, 2), "total_layer_num": 2}})
 			}
 		}()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = srv.Subscribe("device/+/request", 2, func(_ *mochi.Client, _ packets.Subscription, pk packets.Packet) {
+		if pk.TopicName == "device/"+testSerial+"/request" || !b.kickWrongSerial.Load() {
+			return
+		}
+		if cl, ok := srv.Clients.Get(pk.Origin); ok {
+			cl.Stop(errors.New("request for another device"))
+		}
 	})
 	if err != nil {
 		t.Fatal(err)

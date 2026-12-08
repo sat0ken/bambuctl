@@ -145,7 +145,9 @@ print:
 		}
 	}
 
-	// Flags win over the config file.
+	// Flags win over the config file. Let the first simulated print finish
+	// first: its reports would otherwise read as the second one starting.
+	broker.progress.Wait()
 	if err := runPrint([]string{path, "-plate", "1", "-ams", "none", "-timelapse=false"}, true); err != nil {
 		t.Fatal(err)
 	}

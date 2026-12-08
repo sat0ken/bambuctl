@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -239,5 +240,72 @@ func TestUploadUnreachableDoesNotRetry(t *testing.T) {
 	})
 	if err == nil || strings.Contains(err.Error(), dataClear.String()) {
 		t.Errorf("err = %v, want one failed attempt", err)
+	}
+}
+
+func TestRequestsUseQoS0(t *testing.T) {
+	_, broker := fakePrinter(t, "IDLE")
+	t.Setenv("BAMBU_HOST", "127.0.0.1")
+	t.Setenv("BAMBU_ACCESS_CODE", testCode)
+	if err := runStatus(nil); err != nil {
+		t.Fatal(err)
+	}
+	broker.mu.Lock()
+	defer broker.mu.Unlock()
+	if len(broker.qos) == 0 {
+		t.Fatal("no request reached the broker")
+	}
+	for _, q := range broker.qos {
+		if q != 0 {
+			t.Errorf("request sent with QoS %d, want 0", q)
+		}
+	}
+}
+
+func TestStatusWrongSerialSilent(t *testing.T) {
+	fakePrinter(t, "IDLE")
+	t.Setenv("BAMBU_HOST", "127.0.0.1")
+	t.Setenv("BAMBU_ACCESS_CODE", testCode)
+	err := runStatus([]string{"-serial", "01P00A000000000", "-timeout", "2s"})
+	if err == nil {
+		t.Fatal("status succeeded with a wrong serial")
+	}
+	for _, want := range []string{"何も届きません", "01P00A000000000", "設定で指定", "開発者モード", "-v"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q:\n%v", want, err)
+		}
+	}
+}
+
+func TestStatusWrongSerialKicked(t *testing.T) {
+	_, broker := fakePrinter(t, "IDLE")
+	broker.kickWrongSerial.Store(true)
+	t.Setenv("BAMBU_HOST", "127.0.0.1")
+	t.Setenv("BAMBU_ACCESS_CODE", testCode)
+	err := runStatus([]string{"-serial", "01P00A000000000", "-timeout", "5s"})
+	if err == nil || !strings.Contains(err.Error(), "接続を切られました") || !strings.Contains(err.Error(), "01P00A000000000") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestVerboseShowsSteps(t *testing.T) {
+	fakePrinter(t, "IDLE")
+	t.Setenv("BAMBU_HOST", "127.0.0.1")
+	t.Setenv("BAMBU_ACCESS_CODE", testCode)
+	t.Cleanup(func() { verbose = false })
+	r, w, _ := os.Pipe()
+	stderr := os.Stderr
+	os.Stderr = w
+	err := runStatus([]string{"-v"})
+	os.Stderr = stderr
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"証明書: subject=\"CN=" + testSerial, "シリアル番号: " + testSerial + "(証明書から読み取り)", "購読の結果", "送信 device/" + testSerial + "/request", "受信 device/" + testSerial + "/report", "gcode_state=IDLE"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("-v output lacks %q:\n%s", want, out)
+		}
 	}
 }
