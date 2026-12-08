@@ -38,6 +38,10 @@ func runConfig(args []string) error {
 	if s, err := findSlicer(""); err == nil {
 		c.Slicer.Path = s
 	}
+	// The A1 mini's standard profiles, for files with shapes only.
+	c.Slicer.Machine = a1miniMachine
+	c.Slicer.Process = a1miniProcess
+	c.Slicer.Filaments = []string{a1miniFilament}
 	b, err := marshalConfig(c)
 	if err != nil {
 		return err

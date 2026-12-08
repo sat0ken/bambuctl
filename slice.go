@@ -24,7 +24,9 @@ import (
 //
 //	bambu-studio --slice N --outputdir DIR --export-3mf OUT.gcode.3mf IN.3mf
 //
-// Plain meshes (STL, OBJ, STEP) carry no settings and are not handled.
+// Files with shapes only (STL, OBJ, STEP, or a 3MF without project
+// settings) are sliced with the profiles named in the config file
+// (profiles.go), passed with --load-settings and --load-filaments.
 
 const projectSettingsPath = "Metadata/project_settings.config"
 
@@ -33,6 +35,27 @@ type sliceConfig struct {
 	Path    string        `yaml:"path"`    // Bambu Studio executable; empty: look in the usual places
 	Timeout time.Duration `yaml:"timeout"` // how long one slice may take
 	Save    bool          `yaml:"save"`    // keep the sliced file next to the input
+
+	// Profiles for files that carry no settings: a system profile's name
+	// or the path of a profile file.
+	Machine   string   `yaml:"machine"`
+	Process   string   `yaml:"process"`
+	Filaments []string `yaml:"filaments"`
+	// ProfilesDir holds BBL.json; empty: look in the usual places.
+	ProfilesDir string `yaml:"profiles_dir"`
+}
+
+// modelExts are the files that can be sliced. Only a 3MF can carry the
+// settings to slice with, or G-code that is already sliced.
+var modelExts = []string{".3mf", ".stl", ".obj", ".step", ".stp"}
+
+func isModelFile(path string) bool {
+	for _, ext := range modelExts {
+		if strings.HasSuffix(strings.ToLower(path), ext) {
+			return true
+		}
+	}
+	return false
 }
 
 // slicerCandidates are the usual install locations of Bambu Studio.
@@ -81,12 +104,13 @@ func findSlicer(configured string) (string, error) {
 	return "", errors.New("スライスに使うBambu Studioが見つかりません。設定ファイルの slicer.path に実行ファイルの場所を書いてください")
 }
 
-// projectPrinterModel returns the printer a 3MF was set up for, e.g.
-// "Bambu Lab A1 mini", or "" if the file does not say.
-func projectPrinterModel(path string) (string, error) {
+// projectSettings reports whether a 3MF carries Bambu Studio's project
+// settings, and the printer they are for, e.g. "Bambu Lab A1 mini" ("" if
+// they do not say).
+func projectSettings(path string) (found bool, model string, err error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
-		return "", fmt.Errorf("%sを3MF(zip)として開けません: %w", path, err)
+		return false, "", fmt.Errorf("%sを3MF(zip)として開けません: %w", path, err)
 	}
 	defer zr.Close()
 	for _, f := range zr.File {
@@ -95,18 +119,18 @@ func projectPrinterModel(path string) (string, error) {
 		}
 		r, err := f.Open()
 		if err != nil {
-			return "", err
+			return false, "", err
 		}
 		defer r.Close()
 		var s struct {
 			PrinterModel string `json:"printer_model"`
 		}
 		if json.NewDecoder(r).Decode(&s) != nil {
-			return "", nil
+			return true, "", nil
 		}
-		return s.PrinterModel, nil
+		return true, s.PrinterModel, nil
 	}
-	return "", nil
+	return false, "", nil
 }
 
 // normModel makes "Bambu Lab A1 mini", "A1 Mini" and "A1M" compare equal.
@@ -126,7 +150,7 @@ func checkPrinterModel(path, want string) error {
 	if want == "" {
 		return nil
 	}
-	got, err := projectPrinterModel(path)
+	_, got, err := projectSettings(path)
 	if err != nil || got == "" {
 		return err
 	}
@@ -148,19 +172,21 @@ type slicerResult struct {
 	ErrorString string `json:"error_string"`
 }
 
-// sliceProject slices plate of a project 3MF into dir and returns the path
-// of the sliced .gcode.3mf.
-func sliceProject(ctx context.Context, slicer, input string, plate int, dir string) (string, error) {
+// sliceProject slices plate of input into dir and returns the path of the
+// sliced .gcode.3mf. settings are the arguments that load the profiles to
+// slice with; none for a project, which carries its own.
+func sliceProject(ctx context.Context, slicer, input string, plate int, dir string, settings []string) (string, error) {
 	abs, err := filepath.Abs(input)
 	if err != nil {
 		return "", err
 	}
 	name := slicedName(input)
-	cmd := exec.CommandContext(ctx, slicer,
+	args := append([]string{
 		"--slice", strconv.Itoa(plate),
 		"--outputdir", dir,
 		"--export-3mf", name,
-		abs)
+	}, settings...)
+	cmd := exec.CommandContext(ctx, slicer, append(args, abs)...)
 	cmd.Dir = dir
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -183,10 +209,21 @@ func sliceProject(ctx context.Context, slicer, input string, plate int, dir stri
 		if msg == "" {
 			msg = "スライス結果のファイルができませんでした"
 		}
-		return "", fmt.Errorf("スライスに失敗しました: %s\n--- Bambu Studioの出力(末尾) ---\n%s", msg, tail(out.String(), 20))
+		err := fmt.Errorf("スライスに失敗しました: %s\n--- Bambu Studioの出力(末尾) ---\n%s", msg, tail(out.String(), 20))
+		if strings.Contains(out.String(), "OSMesa") {
+			err = fmt.Errorf("%w\n%s", err, osmesaHint)
+		}
+		return "", err
 	}
 	return output, nil
 }
+
+// osmesaHint explains a crash while drawing the plate thumbnails. On Linux
+// the Bambu Studio command line draws them with OSMesa, off screen, when the
+// file has none: always for a file with shapes only.
+const osmesaHint = "ヒント: Linux の Bambu Studio は、プレートのサムネイル画像を OSMesa で描きます。" +
+	"OSMesa のライブラリを入れてから、もう一度実行してください" +
+	"(Debian / Ubuntu: sudo apt install libosmesa6、Fedora: sudo dnf install mesa-libOSMesa)"
 
 func tail(s string, lines int) string {
 	l := strings.Split(strings.TrimRight(s, "\n"), "\n")
@@ -231,37 +268,63 @@ func (p *preparedFile) Close() {
 // is a project that has not been sliced. savePath, if not empty, receives a
 // copy of the sliced file.
 func prepare(input string, plate int, cfg config, savePath string, logf func(string, ...any)) (*preparedFile, error) {
-	if !strings.HasSuffix(strings.ToLower(input), ".3mf") {
-		return nil, fmt.Errorf("%s は .3mf ではありません。STLなどはBambu Studioで開き、プリンタとフィラメントを選んでプロジェクト(.3mf)として保存してください", input)
+	base := filepath.Base(input)
+	if !isModelFile(input) {
+		return nil, fmt.Errorf("%s は .3mf / .stl / .obj / .step のどれでもありません", input)
 	}
-	if err := checkPrinterModel(input, cfg.PrinterModel); err != nil {
-		return nil, err
-	}
-	plates, err := slicedPlates(input)
-	if err != nil {
-		return nil, err
-	}
-	if len(plates) > 0 {
-		if err := checkPlate(input, plate); err != nil {
+	project := false
+	if strings.HasSuffix(strings.ToLower(input), ".3mf") {
+		plates, err := slicedPlates(input)
+		if err != nil {
 			return nil, err
 		}
-		return &preparedFile{Path: input, RemoteName: filepath.Base(input)}, nil
+		if project, _, err = projectSettings(input); err != nil {
+			return nil, err
+		}
+		if err := checkPrinterModel(input, cfg.PrinterModel); err != nil {
+			return nil, err
+		}
+		if len(plates) > 0 {
+			if err := checkPlate(input, plate); err != nil {
+				return nil, err
+			}
+			return &preparedFile{Path: input, RemoteName: base}, nil
+		}
+	}
+	if !project && plate != 1 {
+		return nil, fmt.Errorf("%s は形状だけのファイルなので、プレートは1つです(-plate 1)", base)
 	}
 
 	slicer, err := findSlicer(cfg.Slicer.Path)
 	if err != nil {
-		return nil, fmt.Errorf("%s はスライスされていません。%w", filepath.Base(input), err)
+		return nil, fmt.Errorf("%s はスライスされていません。%w", base, err)
+	}
+	var profiles *sliceProfiles
+	if !project {
+		if profiles, err = loadSliceProfiles(cfg, slicer); err != nil {
+			return nil, fmt.Errorf("%s は形状だけのファイルです。%w", base, err)
+		}
 	}
 	dir, err := os.MkdirTemp("", "bambuctl-slice-")
 	if err != nil {
 		return nil, err
 	}
 	cleanup := func() { os.RemoveAll(dir) }
-	logf("%s はスライスされていないので、Bambu Studioでプレート%dをスライスします(%s)", filepath.Base(input), plate, slicer)
+	var settings []string
+	if project {
+		logf("%s はスライスされていないので、Bambu Studioでプレート%dをスライスします(%s)", base, plate, slicer)
+	} else {
+		if settings, err = profiles.write(dir); err != nil {
+			cleanup()
+			return nil, err
+		}
+		logf("%s にはスライスの設定がないので、設定ファイルのプロファイルでスライスします(%s)", base, slicer)
+		logf("  %s", profiles.describe())
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Slicer.Timeout)
 	defer cancel()
 	began := time.Now()
-	out, err := sliceProject(ctx, slicer, input, plate, dir)
+	out, err := sliceProject(ctx, slicer, input, plate, dir, settings)
 	if err == nil {
 		err = checkPlate(out, plate)
 	}

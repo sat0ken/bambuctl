@@ -21,11 +21,11 @@ Bambu Lab のプリンタ(A1 mini を想定)へ、Bambu Studio を開かずに�
 
 ### 印刷するファイル
 
-渡せるのは Bambu Studio の 3MF です。
+渡せるファイルは次の 3 種類です。
 
 - **スライス済みの `.gcode.3mf`**(「スライス済みプレートファイルをエクスポート」で保存したもの): そのまま送ります。
 - **スライスしていないプロジェクトの `.3mf`**(Bambu Studio で「プロジェクトを保存」したもの): 手元の Bambu Studio をコマンドラインで呼び出して自動でスライスしてから送ります。詳しくは「[自動スライス](#自動スライス)」を見てください。
-- STL / OBJ / STEP はプリンタやフィラメントの設定を持たないので扱えません。Bambu Studio で開いて設定を選び、プロジェクトとして保存してください。
+- **形状だけのファイル**(STL / OBJ / STEP と、ほかのアプリが書き出したプリンタ設定のない 3MF): 設定ファイルに書いたプロファイル(プリンタ・プロセス・フィラメント)でスライスしてから送ります。詳しくは「[形状だけのファイル](#形状だけのファイル)」を見てください。
 
 ### インストール
 
@@ -63,6 +63,7 @@ bambuctl config -host 192.168.1.50 -code 12345678
 ```
 
 - Bambu Studio が見つかれば、その場所を `slicer.path` に書き込みます。
+- 形状だけのファイルをスライスするときのプロファイルとして、A1 mini の標準(0.4 mm ノズル、0.20mm Standard、Bambu PLA Basic)を書き込みます。
 - 既にファイルがあれば上書きしません。上書きするときは `-force` を付けます。
 - `-config FILE` で別の場所に作れます。`-stdout` を付けると、ファイルに書かずに内容を表示します。
 - アクセスコードを含むので、自分だけが読めるファイル(パーミッション 600)として作ります。
@@ -101,6 +102,7 @@ bambuctl print box.gcode.3mf -plate 2      # 2枚目のプレートを印刷
 bambuctl print box.3mf                     # スライスしていないプロジェクトも、スライスして印刷
 bambuctl print box.3mf -save-sliced        # スライス結果を box.gcode.3mf として隣に残す
 bambuctl slice box.3mf                     # スライスだけ(box.gcode.3mf ができる)
+bambuctl print bracket.stl                 # STL も、設定ファイルのプロファイルでスライスして印刷
 bambuctl upload benchy.gcode.3mf           # SD カードへ送るだけ
 bambuctl status                            # 状態を表示
 bambuctl config -host IP -code CODE        # 設定ファイルのひな形を作る
@@ -157,7 +159,50 @@ slicer:
 ```
 
 - スライスに失敗したときは、Bambu Studio が出した理由(「プレートに何も載っていない」など)とログの末尾を表示し、何も送りません。
-- コマンドラインでスライスすると、プレートのサムネイル画像は作られません。そのため、プリンタの画面にプレビューが出ないことがあります。印刷そのものには影響しません。
+
+### 形状だけのファイル
+
+STL / OBJ / STEP と、Bambu Studio 以外のアプリが書き出した 3MF(中に `Metadata/project_settings.config` がないもの)には、プリンタやフィラメントの設定が入っていません。これらは、設定ファイルの `slicer` に書いたプロファイルでスライスします。
+
+```yaml
+slicer:
+  machine: Bambu Lab A1 mini 0.4 nozzle   # プリンタ
+  process: 0.20mm Standard @BBL A1M       # プロセス(積層ピッチ、壁、インフィルなど)
+  filaments:                              # フィラメント。色ごとに1つずつ、順に
+    - Bambu PLA Basic @BBL A1M
+```
+
+```sh
+bambuctl print bracket.stl -wait
+bambuctl slice cover.3mf                  # cover.gcode.3mf ができる
+```
+
+- 名前は Bambu Studio の画面に出るプリセット名そのままです。名前の代わりに、Bambu Studio で保存したユーザープリセットのファイル(`.json`)の場所も書けます(Linux の例: `~/.config/BambuStudio/user/<ID>/filament/My PLA.json`)。
+- Bambu Studio のプロファイルは、親のプロファイルを引き継ぐ形(`inherits`)で何段にも分かれています。Bambu Studio のコマンドラインは渡されたファイルをそのまま読むので、bambuctl が親をたどって 1 つにまとめてから渡します(`--load-settings` / `--load-filaments`)。
+- プロファイルは、Bambu Studio が手元に持っているもの(Linux: `~/.config/BambuStudio/system`、macOS: `~/Library/Application Support/BambuStudio/system`、Windows: `%AppData%\BambuStudio\system`)か、Bambu Studio 本体の `resources/profiles` から探します。見つからない場合は、`BBL.json` のあるディレクトリを `slicer.profiles_dir` に書いてください。
+- `slicer` にプロファイルが書かれていなければ、スライスせずにエラーにします。`bambuctl config` で作った設定ファイルには、A1 mini の標準のプロファイルが書いてあります。
+- プリンタのプロファイルの機種が `printer_model` と違うとき、プロセスやフィラメントがそのプリンタ用でないときは、スライスしません。
+- 部品はプレート 1 枚に自動で並べます(`-plate` は 1 だけです)。向きは変えません。
+
+### Linux で Bambu Studio がクラッシュするとき
+
+Linux の Bambu Studio は、プレートのサムネイル画像を OSMesa(画面を使わずに描くライブラリ)で描きます。形状だけのファイルにはサムネイルがないので、毎回描くことになります。OSMesa が入っていないと、次のように出てクラッシュします。
+
+```
+[error]   error_code 65542, description: OSMesa: Library not found
+[error]   Failed to create GLFW window
+エラー: スライスに失敗しました: signal: segmentation fault (core dumped)
+```
+
+OSMesa を入れてから、もう一度実行してください。
+
+```sh
+sudo apt install libosmesa6          # Debian / Ubuntu
+```
+
+```sh
+sudo dnf install mesa-libOSMesa      # Fedora
+```
 
 ### プリンタ機種の確認
 
