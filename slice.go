@@ -1,0 +1,291 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Unsliced project 3MFs are sliced with the Bambu Studio command line, the
+// way bambuddy's slicer service does it: the project's own embedded settings
+// (printer, process, filaments, as saved in Bambu Studio) are used as they
+// are, so the result is what "Slice plate" in the GUI would give.
+//
+//	bambu-studio --slice N --outputdir DIR --export-3mf OUT.gcode.3mf IN.3mf
+//
+// Plain meshes (STL, OBJ, STEP) carry no settings and are not handled.
+
+const projectSettingsPath = "Metadata/project_settings.config"
+
+// sliceConfig is the slicer section of the config file.
+type sliceConfig struct {
+	Path    string        `yaml:"path"`    // Bambu Studio executable; empty: look in the usual places
+	Timeout time.Duration `yaml:"timeout"` // how long one slice may take
+	Save    bool          `yaml:"save"`    // keep the sliced file next to the input
+}
+
+// slicerCandidates are the usual install locations of Bambu Studio.
+func slicerCandidates() []string {
+	switch runtime.GOOS {
+	case "darwin":
+		home, _ := os.UserHomeDir()
+		return []string{
+			"/Applications/BambuStudio.app/Contents/MacOS/BambuStudio",
+			filepath.Join(home, "Applications/BambuStudio.app/Contents/MacOS/BambuStudio"),
+		}
+	case "windows":
+		var c []string
+		for _, env := range []string{"ProgramFiles", "ProgramW6432", "LOCALAPPDATA"} {
+			if dir := os.Getenv(env); dir != "" {
+				c = append(c, filepath.Join(dir, "Bambu Studio", "bambu-studio.exe"))
+			}
+		}
+		return c
+	}
+	return []string{"/usr/bin/bambu-studio", "/usr/local/bin/bambu-studio", "/opt/bambu-studio/bin/bambu-studio"}
+}
+
+// findSlicer returns the Bambu Studio executable: the configured one, the
+// BAMBU_STUDIO environment variable, a usual install location, or one on PATH.
+func findSlicer(configured string) (string, error) {
+	if configured == "" {
+		configured = os.Getenv("BAMBU_STUDIO")
+	}
+	if configured != "" {
+		if _, err := os.Stat(configured); err != nil {
+			return "", fmt.Errorf("Bambu Studioが見つかりません(設定ファイルの slicer.path): %w", err)
+		}
+		return configured, nil
+	}
+	for _, c := range slicerCandidates() {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c, nil
+		}
+	}
+	for _, name := range []string{"bambu-studio", "BambuStudio", "bambu-studio.exe"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p, nil
+		}
+	}
+	return "", errors.New("スライスに使うBambu Studioが見つかりません。設定ファイルの slicer.path に実行ファイルの場所を書いてください")
+}
+
+// projectPrinterModel returns the printer a 3MF was set up for, e.g.
+// "Bambu Lab A1 mini", or "" if the file does not say.
+func projectPrinterModel(path string) (string, error) {
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		return "", fmt.Errorf("%sを3MF(zip)として開けません: %w", path, err)
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Name != projectSettingsPath {
+			continue
+		}
+		r, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		defer r.Close()
+		var s struct {
+			PrinterModel string `json:"printer_model"`
+		}
+		if json.NewDecoder(r).Decode(&s) != nil {
+			return "", nil
+		}
+		return s.PrinterModel, nil
+	}
+	return "", nil
+}
+
+// normModel makes "Bambu Lab A1 mini", "A1 Mini" and "A1M" compare equal.
+func normModel(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimPrefix(s, "bambu lab")
+	s = strings.ReplaceAll(s, " ", "")
+	if s == "a1m" {
+		s = "a1mini"
+	}
+	return s
+}
+
+// checkPrinterModel refuses a 3MF set up for another printer: G-code for a
+// bigger machine can drive an A1 mini's head off its bed. want "" disables it.
+func checkPrinterModel(path, want string) error {
+	if want == "" {
+		return nil
+	}
+	got, err := projectPrinterModel(path)
+	if err != nil || got == "" {
+		return err
+	}
+	if normModel(got) != normModel(want) {
+		return fmt.Errorf("%s は %s 用の設定です(このプリンタは %s)。Bambu Studioでプリンタを切り替えて保存し直してください。確認を外すには設定ファイルの printer_model を空にします", filepath.Base(path), got, want)
+	}
+	return nil
+}
+
+// slicedName is the name of the sliced output for an input file:
+// box.3mf -> box.gcode.3mf.
+func slicedName(input string) string {
+	return subtaskName(filepath.Base(input)) + ".gcode.3mf"
+}
+
+// slicerResult is the result.json Bambu Studio writes into --outputdir.
+type slicerResult struct {
+	ReturnCode  int    `json:"return_code"`
+	ErrorString string `json:"error_string"`
+}
+
+// sliceProject slices plate of a project 3MF into dir and returns the path
+// of the sliced .gcode.3mf.
+func sliceProject(ctx context.Context, slicer, input string, plate int, dir string) (string, error) {
+	abs, err := filepath.Abs(input)
+	if err != nil {
+		return "", err
+	}
+	name := slicedName(input)
+	cmd := exec.CommandContext(ctx, slicer,
+		"--slice", strconv.Itoa(plate),
+		"--outputdir", dir,
+		"--export-3mf", name,
+		abs)
+	cmd.Dir = dir
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	runErr := cmd.Run()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("スライスが時間内に終わりませんでした(設定ファイルの slicer.timeout で延ばせます): %w", ctx.Err())
+	}
+
+	var res slicerResult
+	if b, err := os.ReadFile(filepath.Join(dir, "result.json")); err == nil {
+		json.Unmarshal(b, &res)
+	}
+	output := filepath.Join(dir, name)
+	if _, err := os.Stat(output); runErr != nil || res.ReturnCode != 0 || err != nil {
+		msg := res.ErrorString
+		if msg == "" && runErr != nil {
+			msg = runErr.Error()
+		}
+		if msg == "" {
+			msg = "スライス結果のファイルができませんでした"
+		}
+		return "", fmt.Errorf("スライスに失敗しました: %s\n--- Bambu Studioの出力(末尾) ---\n%s", msg, tail(out.String(), 20))
+	}
+	return output, nil
+}
+
+func tail(s string, lines int) string {
+	l := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(l) > lines {
+		l = l[len(l)-lines:]
+	}
+	return strings.Join(l, "\n")
+}
+
+func copyFile(dst, src string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// preparedFile is a file ready to upload.
+type preparedFile struct {
+	Path       string // what to upload
+	RemoteName string // default name on the SD card
+	Sliced     bool   // Path was made by slicing
+	cleanup    func()
+}
+
+func (p *preparedFile) Close() {
+	if p.cleanup != nil {
+		p.cleanup()
+	}
+}
+
+// prepare checks that input can be printed on plate, slicing it first if it
+// is a project that has not been sliced. savePath, if not empty, receives a
+// copy of the sliced file.
+func prepare(input string, plate int, cfg config, savePath string, logf func(string, ...any)) (*preparedFile, error) {
+	if !strings.HasSuffix(strings.ToLower(input), ".3mf") {
+		return nil, fmt.Errorf("%s は .3mf ではありません。STLなどはBambu Studioで開き、プリンタとフィラメントを選んでプロジェクト(.3mf)として保存してください", input)
+	}
+	if err := checkPrinterModel(input, cfg.PrinterModel); err != nil {
+		return nil, err
+	}
+	plates, err := slicedPlates(input)
+	if err != nil {
+		return nil, err
+	}
+	if len(plates) > 0 {
+		if err := checkPlate(input, plate); err != nil {
+			return nil, err
+		}
+		return &preparedFile{Path: input, RemoteName: filepath.Base(input)}, nil
+	}
+
+	slicer, err := findSlicer(cfg.Slicer.Path)
+	if err != nil {
+		return nil, fmt.Errorf("%s はスライスされていません。%w", filepath.Base(input), err)
+	}
+	dir, err := os.MkdirTemp("", "bambuctl-slice-")
+	if err != nil {
+		return nil, err
+	}
+	cleanup := func() { os.RemoveAll(dir) }
+	logf("%s はスライスされていないので、Bambu Studioでプレート%dをスライスします(%s)", filepath.Base(input), plate, slicer)
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.Slicer.Timeout)
+	defer cancel()
+	began := time.Now()
+	out, err := sliceProject(ctx, slicer, input, plate, dir)
+	if err == nil {
+		err = checkPlate(out, plate)
+	}
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	logf("スライス完了(%.0f秒)", time.Since(began).Seconds())
+	if savePath != "" {
+		if err := copyFile(savePath, out); err != nil {
+			cleanup()
+			return nil, fmt.Errorf("スライス済みファイルを保存できません: %w", err)
+		}
+		logf("スライス済みファイルを保存しました: %s", savePath)
+	}
+	return &preparedFile{Path: out, RemoteName: slicedName(input), Sliced: true, cleanup: cleanup}, nil
+}
+
+// defaultSavePath is where a sliced file is kept: next to the input, never
+// over it (an unsliced file may already be named .gcode.3mf).
+func defaultSavePath(input string) string {
+	p := filepath.Join(filepath.Dir(input), slicedName(input))
+	if filepath.Clean(p) == filepath.Clean(input) {
+		p = filepath.Join(filepath.Dir(input), subtaskName(filepath.Base(input))+".sliced.gcode.3mf")
+	}
+	return p
+}

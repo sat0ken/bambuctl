@@ -1,0 +1,33 @@
+# bambuctl の設定ファイルの例。
+# 置き場所: Linux ~/.config/bambuctl/config.yaml
+#           macOS ~/Library/Application Support/bambuctl/config.yaml
+#           Windows %AppData%\bambuctl\config.yaml
+# 別の場所のファイルは -config FILE で指定できます。
+
+host: 192.168.1.50        # プリンタのIPアドレス
+access_code: "12345678"   # LANアクセスコード(8桁)。引用符で囲むのがおすすめ
+serial: ""                # 空ならプリンタの証明書から読み取る
+
+# 3MFに記録された機種がこれと違うと送らない。"" で確認しない。
+printer_model: "Bambu Lab A1 mini"
+
+# print コマンドのオプションの既定値。書かなかった項目は右の値になります。
+# コマンドラインで指定した値のほうが優先されます(例: -plate 2、-ams none)。
+print:
+  plate: 1                # 印刷するプレート番号                    (1)
+  ams: []                 # AMS liteの割り当て。例: [0, 2]          (なし = 外部スプール)
+                          #   フィラメント順にスロット 0〜3、-1 は使わない、254 は外部スプール
+  bed_level: auto         # ベッドレベリング auto / on / off        (auto)
+  flow_cali: auto         # 流量キャリブレーション auto / on / off  (auto)
+  vibration_cali: true    # 振動補正                                (true)
+  timelapse: false        # タイムラプスを撮る                      (false)
+  wait: false             # 終わるまで進捗を表示する                (false)
+  ftp_data: auto          # FTPのデータ通路 auto / tls / clear      (auto)
+
+# スライスしていない3MFを自動でスライスするときの設定。
+slicer:
+  path: ""                # Bambu Studioの実行ファイル。"" なら自動で探す
+                          #   macOS:   /Applications/BambuStudio.app/Contents/MacOS/BambuStudio
+                          #   Windows: C:\Program Files\Bambu Studio\bambu-studio.exe
+  timeout: 10m            # 1回のスライスにかけてよい時間                (10m)
+  save: false             # スライス結果を元のファイルの隣に残す          (false)
