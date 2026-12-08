@@ -19,6 +19,7 @@ const usage = `使い方:
   bambuctl slice  [オプション] FILE.3mf   スライスだけして .gcode.3mf を保存
   bambuctl status [オプション]            プリンタの状態を表示
   bambuctl stop | pause | resume          印刷の中止・一時停止・再開
+  bambuctl config [-host IP -code CODE]   設定ファイルのひな形を作る
   bambuctl version                        バージョンを表示
 
 スライスされていない 3MF(Bambu Studio のプロジェクト)は、Bambu Studio を
@@ -131,6 +132,8 @@ func main() {
 		err = runStatus(args)
 	case "stop", "pause", "resume":
 		err = runControl(cmd, args)
+	case "config":
+		err = runConfig(args)
 	case "version", "-version", "--version":
 		fmt.Println("bambuctl", buildVersion())
 	case "-h", "-help", "--help", "help":

@@ -56,6 +56,17 @@ go install github.com/sat0ken/bambuctl@latest
 
 接続先と、`print` のオプションの既定値を YAML で書いておけます。置き場所は OS によって変わり、`bambuctl` を引数なしで実行すると表示されます(Linux: `~/.config/bambuctl/config.yaml`、macOS: `~/Library/Application Support/bambuctl/config.yaml`、Windows: `%AppData%\bambuctl\config.yaml`)。全項目の説明付きの例が [config.example.yaml](config.example.yaml) にあります。
 
+`bambuctl config` で、すべての項目を既定値で埋めたひな形(コメントなし)をその場所に作れます。IP アドレスとアクセスコードも一緒に書き込めます。
+
+```sh
+bambuctl config -host 192.168.1.50 -code 12345678
+```
+
+- Bambu Studio が見つかれば、その場所を `slicer.path` に書き込みます。
+- 既にファイルがあれば上書きしません。上書きするときは `-force` を付けます。
+- `-config FILE` で別の場所に作れます。`-stdout` を付けると、ファイルに書かずに内容を表示します。
+- アクセスコードを含むので、自分だけが読めるファイル(パーミッション 600)として作ります。
+
 ```yaml
 host: 192.168.1.50
 access_code: "12345678"
@@ -92,6 +103,7 @@ bambuctl print box.3mf -save-sliced        # スライス結果を box.gcode.3mf
 bambuctl slice box.3mf                     # スライスだけ(box.gcode.3mf ができる)
 bambuctl upload benchy.gcode.3mf           # SD カードへ送るだけ
 bambuctl status                            # 状態を表示
+bambuctl config -host IP -code CODE        # 設定ファイルのひな形を作る
 bambuctl status -wait                      # 印刷中なら終わるまで進捗を表示
 bambuctl pause / resume / stop             # 一時停止・再開・中止
 ```
