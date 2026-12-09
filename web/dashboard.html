@@ -7,7 +7,7 @@
   {{else}}
     <p class="big">{{stateJa .Status.GcodeState}}</p>
     {{if .Busy}}
-      <div class="bar"><div style="width: {{.Status.Percent}}%"></div></div>
+      <progress class="bar" max="100" value="{{.Status.Percent}}">{{.Status.Percent}}%</progress>
       <p>{{.Status.Percent}}%・レイヤー {{.Status.Layer}}/{{.Status.TotalLayers}}{{if .Status.RemainingMin}}・残り {{minutes .Status.RemainingMin}}({{.ETA}}頃){{end}}</p>
     {{end}}
     {{with .Current}}<p>ジョブ: <a href="/jobs/{{.ID}}">{{.Path}}</a>({{jobState .State}})</p>{{end}}
