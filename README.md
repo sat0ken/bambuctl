@@ -105,6 +105,7 @@ bambuctl print box.3mf                     # スライスしていないプロ�
 bambuctl print box.3mf -save-sliced        # スライス結果を box.gcode.3mf として隣に残す
 bambuctl slice box.3mf                     # スライスだけ(box.gcode.3mf ができる)
 bambuctl print bracket.stl                 # STL も、設定ファイルのプロファイルでスライスして印刷
+bambuctl print 'https://makerworld.com/ja/models/12703-bambu-bed-scraper'   # MakerWorld のモデルを取ってきて印刷
 bambuctl upload benchy.gcode.3mf           # SD カードへ送るだけ
 bambuctl status                            # 状態を表示
 bambuctl config -host IP -code CODE        # 設定ファイルのひな形を作る
@@ -213,6 +214,39 @@ sudo dnf install mesa-libOSMesa      # Fedora
 ```yaml
 printer_model: "Bambu Lab A1 mini"   # 既定値。"" にすると確認しない
 ```
+
+## MakerWorld のモデルを印刷する
+
+`print`、`upload`、`slice` には、ファイルのかわりに MakerWorld(makerworld.com)のモデルの URL を渡せます。URL には `?` や `#` が入るので、`'...'` で囲んでください。
+
+```sh
+bambuctl login                                                     # 初回だけ。Bambu Lab のアカウントでログイン
+bambuctl print 'https://makerworld.com/ja/models/12703-bambu-bed-scraper'
+bambuctl print 'https://makerworld.com/ja/models/12703-bambu-bed-scraper#profileId-12705'
+```
+
+```
+MakerWorld: "Bambu Bed Scraper"(作者 Bambu Lab、ライセンス BY-NC)
+プロファイル: "0.2mm layer,  slow down speed"(A1 mini、0.4 mm ノズル) #profileId-12705(このプリンタ用で印刷数が多いもの)
+ダウンロードしました: ~/.cache/bambuctl/makerworld/12705-27669721-381443/Bambu_Bed_Scraper.3mf
+```
+
+- **プロファイルの選び方**: モデルのページで印刷プロファイルを選ぶと、URL の末尾に `#profileId-番号` が付きます。付いていればそのプロファイルを使います。付いていなければ、`printer_model` の機種と `slicer.machine` のノズル径(書いていなければ 0.4 mm)に合うものから、作者のおすすめ(既定のプロファイル)、次に印刷数とダウンロード数の多いものを選びます。ほかの機種用のプロファイルを指定したときは止まります。
+- **スライス**: ダウンロードするのは Bambu Studio のプロジェクト(スライス前の 3MF)なので、[自動スライス](#自動スライス)の `slicer.path` が要ります。プロファイルの設定(レイヤー高さや速度など)はそのまま使います。
+- **AMS**: AMS を使うプロファイルなら、そう表示します。`-ams` でスロットを割り当ててください。
+- **キャッシュ**: ダウンロードした 3MF は `~/.cache/bambuctl/makerworld/` に残し、同じプロファイルは 2 回目からダウンロードしません。プロファイルのファイルが差し替えられれば取り直します。`-save-sliced` の結果もこの下にできます。
+- **ライセンス**: モデルにはそれぞれライセンスがあります(表示します)。BY-NC などは商用に使えません。
+
+### bambuctl login
+
+MakerWorld のモデルを調べるのにログインは要りませんが、3MF のダウンロードには Bambu Lab のアカウントが要ります。`bambuctl login` はメールアドレスとパスワードを聞いてログインし、受け取ったトークンを設定ファイルの隣(Linux なら `~/.config/bambuctl/bambu-account.json`、モード 0600)に保存します。**パスワードは保存しません。** トークンには期限があり、切れたらそう表示するので、もう一度ログインしてください。
+
+- 新しい端末からのログインでは、Bambu Lab からメールで確認コードが届きます。2 段階認証(認証アプリ)を設定していれば、そのコードを聞きます。
+- メールアドレスとパスワードでログインできるアカウントが要ります。
+- `bambuctl login -logout` でトークンを消します。
+- 環境変数 `BAMBU_CLOUD_TOKEN` にトークンを入れておくと、保存したものよりそちらを使います。
+
+使っているのは Bambu Studio などが使う非公開の API です。予告なく変わることがあります。対応しているのは makerworld.com だけで、中国版(makerworld.com.cn)には対応していません。
 
 ## 自動印刷サーバー(bambuctl serve)
 
