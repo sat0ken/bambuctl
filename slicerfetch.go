@@ -196,6 +196,11 @@ func download(ctx context.Context, src slicerSource, dir, dest string, logf func
 	if _, _, err := extractedLayout(root); err != nil {
 		return err
 	}
+	// The AppImage may extract its root as 0700; others (a backup, a
+	// cache, a container with another user) may read it.
+	if err := os.Chmod(root, 0o755); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(root, extractedMark), []byte(src.SHA256+"\n"), 0o644); err != nil {
 		return err
 	}

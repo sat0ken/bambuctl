@@ -19,6 +19,7 @@ func fakeAppImage(label string) []byte {
 	return []byte(`#!/bin/sh
 [ "$1" = --appimage-extract ] || exit 3
 mkdir -p squashfs-root/bin squashfs-root/resources/profiles
+chmod 700 squashfs-root
 printf '#!/bin/sh\necho ` + label + `\n' > squashfs-root/bin/bambu-studio
 chmod 755 squashfs-root/bin/bambu-studio
 echo '{}' > squashfs-root/resources/profiles/BBL.json
@@ -92,6 +93,9 @@ func TestSlicerFetch(t *testing.T) {
 	res, err := fetchSlicer(ctx, src("v1", "/v1.AppImage"), dir, quiet)
 	if err != nil || !res.Downloaded {
 		t.Fatalf("fetch v1 = %+v, %v", res, err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "v1")); err != nil || st.Mode().Perm() != 0o755 {
+		t.Errorf("v1 mode = %v, %v", st.Mode(), err)
 	}
 	current := filepath.Join(dir, "current", "bin", "bambu-studio")
 	if b, _ := os.ReadFile(current); !strings.Contains(string(b), "v1") {
