@@ -445,6 +445,7 @@ flowchart TB
 ### 14.2 イメージ
 
 - Ubuntu 24.04 をもとに、Bambu Studio の Ubuntu 24.04 版が動くのに必要なライブラリ(OSMesa、GTK、WebKitGTK など)と、`git`、`ca-certificates` を入れます。
+- バイナリは `-tags serve` でビルドしたもの(リリースの `bambuctl-serve` と同じ)を入れます。ふつうのリリースのバイナリは、コマンドだけで `serve` を含みません。
 - `ghcr.io/sat0ken/bambuctl:<版>` として、`v*` のタグで GitHub Actions から作ります。
 - root ではない利用者で動かします。Bambu Studio のデータ置き場(`HOME`)は emptyDir にします。
 

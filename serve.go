@@ -1,3 +1,5 @@
+//go:build serve
+
 package main
 
 import (
@@ -20,27 +22,8 @@ import (
 	"github.com/sat0ken/bambuctl/internal/store"
 )
 
-// serveConfig is the serve section of the config file.
-type serveConfig struct {
-	Listen         string        `yaml:"listen"`
-	BaseURL        string        `yaml:"base_url"`
-	DataDir        string        `yaml:"data_dir"`
-	PollInterval   time.Duration `yaml:"poll_interval"`
-	MaxJobsPerSync int           `yaml:"max_jobs_per_sync"`
-	BedMode        string        `yaml:"bed_mode"`
-	Auth           authConfig    `yaml:"auth"`
-	Discord        discordConfig `yaml:"discord"`
-}
-
-type authConfig struct {
-	AllowedUsers []string `yaml:"allowed_users"`
-}
-
-type discordConfig struct {
-	ChannelID      string   `yaml:"channel_id"`
-	AllowedUserIDs []string `yaml:"allowed_user_ids"`
-	Mention        string   `yaml:"mention"`
-}
+// serveUsage is serve's line in the usage text.
+const serveUsage = "  bambuctl serve  [オプション]            リポジトリを見張って自動で印刷するサーバー\n"
 
 // Plate modes.
 const (

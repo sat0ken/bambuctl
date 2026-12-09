@@ -38,6 +38,8 @@ Bambu Lab のプリンタ(A1 mini を想定)へ、Bambu Studio を開かずに�
 | Windows | `bambuctl_<版>_windows_amd64.zip` |
 | Linux | `bambuctl_<版>_linux_amd64.tar.gz` / `linux_arm64` |
 
+これらはコマンド(print、status など)だけのバイナリです。自動印刷サーバー(`bambuctl serve`)入りのものは `bambuctl-serve_<版>_linux_amd64.tar.gz` / `linux_arm64` で、コマンドもすべて使えます。
+
 macOS では署名していないため、ブラウザでダウンロードしたものは初回に「開発元を確認できない」と止められます。展開したあとに次を実行してください。
 
 ```sh
@@ -241,6 +243,8 @@ GitHub の公開リポジトリを見張り、新しいコミットで増えた�
 bambuctl serve -config config.yaml
 ```
 
+`serve` は、リリースの `bambuctl-serve_<版>_linux_*` か、`-tags serve` を付けてビルドしたバイナリにだけ入っています(`go install -tags serve github.com/sat0ken/bambuctl@latest`)。ふつうのバイナリには、データベースや Discord のライブラリを入れていません。
+
 ## A1 / A1 mini の FTP について
 
 Bambu のプリンタは、FTP のデータ通路も TLS で暗号化して送るのが基本です。ところが A1 / A1 mini はファームウェアによって、暗号化したデータ通路で止まったり失敗したりし、暗号化しない通路(PROT C)なら通ることがあります(bambuddy でも同じ対処をしています)。
@@ -273,6 +277,8 @@ bambuctl status -v
 
 GitHub Actions(`.github/workflows/ci.yml`)が、プッシュとプルリクエストのたびにテストし、macOS / Windows / Linux 向けのバイナリを作ります。できたものは Actions の実行結果の Artifacts から取れます。
 
+コマンドだけの `bambuctl_<版>_<OS>_<CPU>` と、`serve` 入りの `bambuctl-serve_<版>_linux_<CPU>`(`-tags serve` でビルド)の 2 種類を作ります。
+
 `v` で始まるタグをプッシュすると、同じバイナリを添えた GitHub のリリースを作ります。
 
 ```sh
@@ -287,5 +293,6 @@ git push origin v0.1.0
 実機がなくても、テストの中で偽のプリンタ(FTPS サーバと MQTT ブローカー)を立てて、アップロードから印刷開始・完了までを確認します。
 
 ```sh
-go test ./...
+go test ./...              # コマンドだけのビルド
+go test -tags serve ./...  # serve 入りのビルド(serve のテストも含む)
 ```

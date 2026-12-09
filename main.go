@@ -20,7 +20,6 @@ const usage = `使い方:
   bambuctl status [オプション]            プリンタの状態を表示
   bambuctl stop | pause | resume          印刷の中止・一時停止・再開
   bambuctl config [-host IP -code CODE]   設定ファイルのひな形を作る
-  bambuctl serve  [オプション]            リポジトリを見張って自動で印刷するサーバー
   bambuctl version                        バージョンを表示
 
 スライスされていない 3MF(Bambu Studio のプロジェクト)は、Bambu Studio を
@@ -38,6 +37,11 @@ BAMBU_ACCESS_CODE、設定ファイルの順に探します。-serial を省く�
 
 各コマンドのオプションは bambuctl <コマンド> -h で表示します。
 `
+
+// usageText is usage with the commands this build has.
+func usageText() string {
+	return strings.Replace(usage, "  bambuctl version", serveUsage+"  bambuctl version", 1)
+}
 
 // connFlags are the options every command takes.
 type connFlags struct {
@@ -129,7 +133,7 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, usage, defaultConfigPath())
+		fmt.Fprintf(os.Stderr, usageText(), defaultConfigPath())
 		os.Exit(2)
 	}
 	var err error
@@ -151,10 +155,10 @@ func main() {
 	case "version", "-version", "--version":
 		fmt.Println("bambuctl", buildVersion())
 	case "-h", "-help", "--help", "help":
-		fmt.Fprintf(os.Stdout, usage, defaultConfigPath())
+		fmt.Fprintf(os.Stdout, usageText(), defaultConfigPath())
 	default:
 		fmt.Fprintf(os.Stderr, "不明なコマンド: %s\n\n", cmd)
-		fmt.Fprintf(os.Stderr, usage, defaultConfigPath())
+		fmt.Fprintf(os.Stderr, usageText(), defaultConfigPath())
 		os.Exit(2)
 	}
 	if errors.Is(err, flag.ErrHelp) {
