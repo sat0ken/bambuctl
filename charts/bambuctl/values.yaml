@@ -1,0 +1,81 @@
+# bambuctl serve のチャートの値。docs/design.md の 14 章も見てください。
+
+image:
+  repository: ghcr.io/sat0ken/bambuctl
+  tag: "" # 省略時はチャートの appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# init container が取ってくる Bambu Studio(Ubuntu 24.04 版の AppImage)。
+# 版を上げるときは scripts/slicer-release.sh の出力で置き換えます。
+# SHA-256 が合わなければ Pod は起動しません。
+slicer:
+  version: "02.09.02.65"
+  url: https://github.com/bambulab/BambuStudio/releases/download/v02.09.02.65/BambuStudio_ubuntu24.04-v02.09.02.65-20261208142859.AppImage
+  sha256: 7a94fed5e851157dd6ec18877a7657dd6d6407284c592736d3144555ed5bc04c
+
+# config.yaml の中身。項目は config.example.yaml と同じです。
+# serve.listen、serve.data_dir、slicer.path はチャートが決めます。
+config:
+  host: "" # プリンタの IP アドレス(必須。ルーターの DHCP の予約で固定してください)
+  printer_model: Bambu Lab A1 mini
+  slicer:
+    timeout: 10m
+    # 形状だけのファイル(STL など)をスライスするときのプロファイル。bambu.yaml で変えられます。
+    machine: Bambu Lab A1 mini 0.4 nozzle
+    process: 0.20mm Standard @BBL A1M
+    filaments: [Bambu PLA Basic @BBL A1M]
+  serve:
+    base_url: "" # 画面の URL(必須)。例: http://bambuctl.lan
+    poll_interval: 5m
+    max_jobs_per_sync: 5
+    bed_mode: auto
+    auth:
+      allowed_users: [] # 画面にログインしてよい GitHub のユーザー名(必須)。例: [sat0ken]
+    discord:
+      channel_id: ""
+      allowed_user_ids: []
+      mention: ""
+
+# 秘密の値(環境変数で渡す)。
+# existingSecret に名前を書けば、その Secret を使います(GitOps ではこちらを勧めます)。
+# 空なら、下の values からチャートが Secret を作ります。
+secret:
+  existingSecret: ""
+  values:
+    BAMBU_ACCESS_CODE: ""    # プリンタの LAN アクセスコード
+    GITHUB_CLIENT_ID: ""     # 画面のログインに使う GitHub の OAuth App
+    GITHUB_CLIENT_SECRET: ""
+    BAMBUCTL_SESSION_KEY: "" # 32 文字以上のランダムな文字列(openssl rand -hex 32)
+    DISCORD_BOT_TOKEN: ""    # Discord に知らせないなら空のまま
+
+# /data(SQLite、git のクローン、FTP 方式の記憶)と /slicer(展開した Bambu Studio)。
+persistence:
+  size: 5Gi
+  storageClass: "" # 空ならクラスタの既定
+  existingClaim: ""
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: bambuctl.lan # config.serve.base_url と同じホスト名にします
+  tls: [] # 例: [{secretName: bambuctl-tls, hosts: [bambuctl.lan]}]。使うなら base_url も https に
+
+# スライスの最中は CPU とメモリを多く使います。
+resources:
+  requests: {cpu: 500m, memory: 1Gi}
+  limits: {cpu: "2", memory: 3Gi}
+fetchResources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {cpu: "1", memory: 1Gi}
+
+nodeSelector:
+  kubernetes.io/arch: amd64 # Bambu Studio の AppImage は amd64 だけ
+tolerations: []
+affinity: {}
+podAnnotations: {}

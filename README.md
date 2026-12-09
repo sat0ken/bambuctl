@@ -266,9 +266,28 @@ bambuctl serve -config config.yaml
 
 ### k8s で動かす
 
-`deploy/` に Kustomize のマニフェストがあります(`kubectl apply -k deploy/`、ArgoCD ならこのフォルダを指します)。イメージは `ghcr.io/sat0ken/bambuctl:<版>` です。Bambu Studio はイメージに入れず、Pod の起動時に init container が公式のリリースから取ってきて PVC に展開します(版ごとに 1 回だけ)。
+Helm のチャート(`charts/bambuctl`)があります。リリースのたびに、チャートを `oci://ghcr.io/sat0ken/charts/bambuctl`、イメージを `ghcr.io/sat0ken/bambuctl:<版>` に置きます。Bambu Studio はイメージに入れず、Pod の起動時に init container が公式のリリースから取ってきて PVC に展開します(版ごとに 1 回だけ)。
 
-1. Secret「bambuctl」を作ります。入れるものは `deploy/secret.example.yaml` にあります。
+1. 値のファイル(例: `values.yaml`)を書きます。どれかが欠けていると、インストールの時点で止まります。
+
+   ```yaml
+   config:
+     host: 192.168.1.50               # プリンタの IP アドレス
+     serve:
+       base_url: http://bambuctl.lan  # 画面の URL
+       auth:
+         allowed_users: [sat0ken]     # 画面にログインしてよい GitHub のユーザー名
+   secret:
+     existingSecret: bambuctl         # 下で作る Secret
+   ingress:
+     enabled: true
+     className: nginx
+     host: bambuctl.lan
+   ```
+
+   ほかの値(Discord、印刷のプロファイル、PVC の大きさ、Bambu Studio の版など)は `charts/bambuctl/values.yaml` にあります。
+
+2. 秘密の値を Secret に入れます(`secret.existingSecret` を使わず、値のファイルの `secret.values` に書くこともできます)。
 
    ```bash
    kubectl create namespace bambuctl
@@ -278,17 +297,17 @@ bambuctl serve -config config.yaml
    kubectl -n bambuctl create secret generic bambuctl --from-literal=BAMBU_ACCESS_CODE=12345678 --from-literal=GITHUB_CLIENT_ID=... --from-literal=GITHUB_CLIENT_SECRET=... --from-literal=BAMBUCTL_SESSION_KEY="$(openssl rand -hex 32)" --from-literal=DISCORD_BOT_TOKEN=...
    ```
 
-2. `deploy/config.yaml` の `host`(プリンタの IP)、`serve.base_url`、`serve.auth.allowed_users`、`serve.discord` を書き換えます。
-3. `deploy/ingress.yaml` のホスト名を `base_url` に合わせます(ingress-nginx なら `ingressClassName: nginx`)。
-4. 使うイメージの版は `deploy/kustomization.yaml` の `images` で決めます。
-5. 適用します。
+3. インストールします。
 
    ```bash
-   kubectl apply -k deploy/
+   helm install bambuctl oci://ghcr.io/sat0ken/charts/bambuctl --version 0.2.0 -n bambuctl -f values.yaml
    ```
 
-- Pod はレプリカ 1、amd64 のノードで、root 以外の利用者、読み取り専用のルートで動きます。PVC(5Gi)に SQLite、git のクローン、展開した Bambu Studio を置きます。
-- 取ってくる Bambu Studio(Ubuntu 24.04 版の AppImage)の版・URL・SHA-256 は `deploy/slicer.env` で決めます。版を上げるときは、次の出力で置き換えて適用し直します。SHA-256 が合わなければ Pod は起動しません。
+   ArgoCD では、Application の `source` に `repoURL: ghcr.io/sat0ken/charts`、`chart: bambuctl`、`targetRevision: 0.2.0` を書きます。
+
+- Pod はレプリカ 1、amd64 のノードで、root 以外の利用者、読み取り専用のルートで動きます。PVC(5Gi)に SQLite、git のクローン、展開した Bambu Studio を置きます。PVC はアンインストールしても残します。
+- 初回は Bambu Studio のダウンロードと展開に数分かかります。
+- 取ってくる Bambu Studio(Ubuntu 24.04 版の AppImage)は、値の `slicer.version`・`slicer.url`・`slicer.sha256` で決めます。チャートには確かめた版を入れてあります。新しい版にするときは、次の出力を値のファイルに書きます。SHA-256 が合わなければ Pod は起動しません。
 
   ```bash
   scripts/slicer-release.sh
@@ -297,7 +316,7 @@ bambuctl serve -config config.yaml
 - init container が実行するのは次のコマンドです。手元の Linux でも使えます。
 
   ```bash
-  bambuctl slicer fetch -version 02.04.00.70 -url https://... -sha256 ... -dir /slicer
+  bambuctl slicer fetch -version 02.09.02.65 -url https://... -sha256 ... -dir /slicer
   ```
 
 ## A1 / A1 mini の FTP について
@@ -334,9 +353,9 @@ GitHub Actions(`.github/workflows/ci.yml`)が、プッシュとプルリクエ�
 
 コマンドだけの `bambuctl_<版>_<OS>_<CPU>` と、`serve` 入りの `bambuctl-serve_<版>_linux_<CPU>`(`-tags serve` でビルド)の 2 種類を作ります。
 
-CI は、`serve` のイメージ(`Dockerfile`)も作り、`deploy/slicer.env` の本物の Bambu Studio を取ってきて、`testdata/image/cube.stl` をイメージの中でスライスできるか確かめます。`deploy/` のマニフェストは kubeconform で検査します。
+CI は、`serve` のイメージ(`Dockerfile`)も作り、チャートの値にある本物の Bambu Studio を取ってきて、`testdata/image/cube.stl` をイメージの中でスライスできるか確かめます。Helm のチャートは `helm lint` と kubeconform で検査します。
 
-`v` で始まるタグをプッシュすると、同じバイナリを添えた GitHub のリリースを作り、イメージを `ghcr.io/sat0ken/bambuctl:<タグ>` に置きます。初めて置いたイメージは非公開なので、クラスタから取れるように GitHub の Packages の設定で公開にするか、imagePullSecrets を設定してください。
+`v` で始まるタグをプッシュすると、同じバイナリを添えた GitHub のリリースを作り、イメージを `ghcr.io/sat0ken/bambuctl:<タグ>`、Helm のチャートを `oci://ghcr.io/sat0ken/charts/bambuctl`(版はタグから `v` を除いたもの)に置きます。初めて置いたイメージとチャートは非公開なので、クラスタから取れるように GitHub の Packages の設定で公開にしてください(イメージだけ非公開にするなら、値の `imagePullSecrets` を使います)。
 
 ```sh
 git tag v0.1.0

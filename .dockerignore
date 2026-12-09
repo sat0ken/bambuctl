@@ -1,7 +1,7 @@
 .git
 .github
 dist
-deploy
+charts
 docs
 testdata
 *.md

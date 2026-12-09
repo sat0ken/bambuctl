@@ -1,19 +1,34 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: bambuctl
+  name: {{ include "bambuctl.fullname" . }}
+  labels:
+    {{- include "bambuctl.labels" . | nindent 4 }}
 spec:
   replicas: 1 # プリンタを操作する Pod は 1 つだけ
   strategy:
     type: Recreate
   selector:
-    matchLabels: {}
+    matchLabels:
+      {{- include "bambuctl.selectorLabels" . | nindent 6 }}
   template:
+    metadata:
+      labels:
+        {{- include "bambuctl.selectorLabels" . | nindent 8 }}
+      annotations:
+        # 設定や秘密の値を変えたら Pod を作り直す
+        checksum/config: {{ include "bambuctl.config" . | sha256sum }}
+        checksum/secret: {{ toJson .Values.secret | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
-      nodeSelector:
-        kubernetes.io/arch: amd64 # Bambu Studio の AppImage は amd64 だけ
       automountServiceAccountToken: false
       enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -25,20 +40,17 @@ spec:
         # Bambu Studio を公式のリリースから取ってきて /slicer に展開する。
         # 展開済みの版は PVC に残るので、ダウンロードは版ごとに 1 回だけ。
         - name: fetch-slicer
-          image: ghcr.io/sat0ken/bambuctl
+          image: {{ include "bambuctl.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - slicer
             - fetch
-            - -version=$(SLICER_VERSION)
-            - -url=$(SLICER_URL)
-            - -sha256=$(SLICER_SHA256)
+            - {{ printf "-version=%v" .Values.slicer.version | quote }}
+            - {{ printf "-url=%v" .Values.slicer.url | quote }}
+            - {{ printf "-sha256=%v" .Values.slicer.sha256 | quote }}
             - -dir=/slicer
-          envFrom:
-            - configMapRef:
-                name: bambuctl-slicer
           resources:
-            requests: {cpu: 100m, memory: 128Mi}
-            limits: {cpu: "1", memory: 1Gi}
+            {{- toYaml .Values.fetchResources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -49,13 +61,12 @@ spec:
             - {name: tmp, mountPath: /tmp}
       containers:
         - name: serve
-          image: ghcr.io/sat0ken/bambuctl
+          image: {{ include "bambuctl.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [serve, -config, /etc/bambuctl/config.yaml]
           envFrom:
-            # BAMBU_ACCESS_CODE、GITHUB_CLIENT_ID、GITHUB_CLIENT_SECRET、
-            # BAMBUCTL_SESSION_KEY、DISCORD_BOT_TOKEN(なくてもよい)
             - secretRef:
-                name: bambuctl
+                name: {{ include "bambuctl.secretName" . }}
           ports:
             - name: http
               containerPort: 8080
@@ -70,9 +81,7 @@ spec:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 10
           resources:
-            # スライスの最中は CPU とメモリを多く使う
-            requests: {cpu: 500m, memory: 1Gi}
-            limits: {cpu: "2", memory: 3Gi}
+            {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -84,13 +93,25 @@ spec:
             - {name: state, mountPath: /slicer, subPath: slicer, readOnly: true}
             - {name: tmp, mountPath: /tmp}
             - {name: home, mountPath: /home/bambuctl} # Bambu Studio の設定の置き場所
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       volumes:
         - name: config
           configMap:
-            name: bambuctl-config
+            name: {{ include "bambuctl.fullname" . }}
         - name: state
           persistentVolumeClaim:
-            claimName: bambuctl
+            claimName: {{ .Values.persistence.existingClaim | default (include "bambuctl.fullname" .) }}
         - name: tmp
           emptyDir: {}
         - name: home

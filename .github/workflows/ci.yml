@@ -2,9 +2,10 @@ name: CI
 
 # Every push and pull request is tested and built; the archives are kept as
 # workflow artifacts. The container image is built and checked with the real
-# Bambu Studio named in deploy/slicer.env. Pushing a tag such as v0.1.0 also
-# publishes the archives as a GitHub release and the image to
-# ghcr.io/<owner>/bambuctl:<tag>.
+# Bambu Studio named in the Helm chart's values. Pushing a tag such as v0.1.0
+# also publishes the archives as a GitHub release, the image to
+# ghcr.io/<owner>/bambuctl:<tag> and the chart to
+# oci://ghcr.io/<owner>/charts/bambuctl (version 0.1.0).
 on:
   push:
     branches: [main]
@@ -51,18 +52,26 @@ jobs:
           path: dist/
           retention-days: 30
 
-  manifests:
+  chart:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Check deploy/ against the Kubernetes schemas
+      - name: Lint the chart and check it against the Kubernetes schemas
         run: |
           go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
-          kubectl kustomize deploy > "$RUNNER_TEMP/deploy.yaml"
-          "$(go env GOPATH)/bin/kubeconform" -strict -summary "$RUNNER_TEMP/deploy.yaml"
+          helm lint charts/bambuctl -f charts/bambuctl/ci/test-values.yaml
+          helm template bambuctl charts/bambuctl -f charts/bambuctl/ci/test-values.yaml > "$RUNNER_TEMP/chart.yaml"
+          "$(go env GOPATH)/bin/kubeconform" -strict -summary "$RUNNER_TEMP/chart.yaml"
+      - name: Values serve cannot start without are required
+        run: |
+          if helm template bambuctl charts/bambuctl > /dev/null 2> "$RUNNER_TEMP/err.txt"; then
+            echo "::error::The chart rendered without config.host"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/err.txt"
 
   image:
     needs: test
@@ -79,8 +88,12 @@ jobs:
           else
             echo "VERSION=dev-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
           fi
-          grep '^SLICER_' deploy/slicer.env >> "$GITHUB_ENV"
-      - name: Latest Bambu Studio release (for updating deploy/slicer.env)
+          {
+            echo "SLICER_VERSION=$(yq '.slicer.version' charts/bambuctl/values.yaml)"
+            echo "SLICER_URL=$(yq '.slicer.url' charts/bambuctl/values.yaml)"
+            echo "SLICER_SHA256=$(yq '.slicer.sha256' charts/bambuctl/values.yaml)"
+          } >> "$GITHUB_ENV"
+      - name: Latest Bambu Studio release (for updating the chart's slicer values)
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/slicer-release.sh || true
@@ -129,6 +142,22 @@ jobs:
           echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker tag bambuctl:test "$image"
           docker push "$image"
+
+  chart-release:
+    if: github.ref_type == 'tag'
+    needs: [chart, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Push the chart to GitHub Container Registry
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          helm package charts/bambuctl --version "$version" --app-version "$GITHUB_REF_NAME" -d "$RUNNER_TEMP"
+          echo "${{ github.token }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push "$RUNNER_TEMP/bambuctl-$version.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
 
   release:
     if: github.ref_type == 'tag'

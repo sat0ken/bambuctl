@@ -444,7 +444,7 @@ flowchart TB
 
 - 処理は `bambuctl slicer fetch -version 版 -url URL -sha256 値 -dir /slicer` として Go で書き、init container は本体と同じイメージでこのコマンドを実行します。このコマンドはふつうのバイナリにも入っています。
 - 展開した版のフォルダには、`bin/bambu-studio` と `resources/profiles/BBL.json` があることを確かめ、最後に展開済みの印(中身は SHA-256)を書きます。同じ版の名前で別の AppImage を指したときは、上書きせずに止まります。
-- 版、URL、SHA-256 は ConfigMap(`deploy/slicer.env` から作る)で決め打ちします。版を上げるときは `scripts/slicer-release.sh` の出力で書き換えます。ConfigMap の名前に中身のハッシュが付くので、適用すると Pod が作り直されます。
+- 版、URL、SHA-256 は Helm の値(`slicer.version`・`slicer.url`・`slicer.sha256`)で決め打ちします。チャートの既定値は、CI で本物のスライスを確かめた版です。版を上げるときは `scripts/slicer-release.sh` の出力で値を書き換えます。値が変われば Pod の定義が変わるので、Pod が作り直されます。
 - 展開した版は PVC に残るので、ダウンロードは版ごとに 1 回だけです。古い版は、新しい版の展開に成功したら消します。
 - AppImage の展開には FUSE は要りません(`--appimage-extract` は AppImage 自身が行う)。
 - Bambu Studio の配布物(AGPL)はイメージに入らず、各クラスタが公式のリリースから直接取ってきます。そのため、イメージは GitHub Container Registry で公開できます。
@@ -456,18 +456,17 @@ flowchart TB
 - `ghcr.io/sat0ken/bambuctl:<版>` として、`v*` のタグで GitHub Actions から作ります。
 - root ではない利用者で動かします。Bambu Studio のデータ置き場(`HOME`)は emptyDir にします。
 
-### 14.3 マニフェスト(`deploy/`)
+### 14.3 マニフェスト(Helm のチャート `charts/bambuctl`)
 
-Kustomize で書きます。ArgoCD からそのまま入れられます。
+Helm のチャートで書き、リリースのたびに OCI のレジストリ(`oci://ghcr.io/sat0ken/charts/bambuctl`)に置きます。ArgoCD からもそのまま入れられます。プリンタの IP、`base_url`、`allowed_users`、Bambu Studio の版などは値で渡し、serve が起動できない値の欠けはインストールの時点で止めます。
 
 | もの | 内容 |
 |---|---|
-| Namespace | `bambuctl` |
 | Deployment | レプリカ 1、`strategy: Recreate`(プリンタを操作する Pod を 1 つに限る)、`nodeSelector: kubernetes.io/arch: amd64`。init container の `fetch-slicer` と main の `serve`。requests は CPU 500m / メモリ 1Gi、limits は CPU 2 / メモリ 3Gi(スライスの最中に使う) |
-| PVC | 5Gi。`/data`(SQLite、git のクローン、FTP 方式のキャッシュ)と `/slicer`(展開した Bambu Studio) |
-| ConfigMap | `config.yaml` と、Bambu Studio の版・URL・SHA-256 |
-| Secret | 13 章の環境変数。リポジトリには見本(`secret.example.yaml`)だけを置き、利用者が `kubectl create secret` で作る |
-| Service / Ingress | 画面。ホスト名は利用者が決める(例: `bambuctl.lan`) |
+| PVC | 5Gi。`/data`(SQLite、git のクローン、FTP 方式のキャッシュ)と `/slicer`(展開した Bambu Studio)。アンインストールしても残す(`helm.sh/resource-policy: keep`) |
+| ConfigMap | 値の `config` から作る `config.yaml`。`serve.listen`・`serve.data_dir`・`slicer.path` はチャートが決める。中身が変われば Pod を作り直す |
+| Secret | 13 章の環境変数。利用者が作った Secret の名前を `secret.existingSecret` で渡すか、値の `secret.values` からチャートが作る |
+| Service / Ingress | 画面。Ingress は値で有効にし、ホスト名は利用者が決める(例: `bambuctl.lan`) |
 | プローブ | `/healthz`(プロセスが動いている)と `/readyz`(SQLite が開けた) |
 
 securityContext は `runAsNonRoot`、`readOnlyRootFilesystem`、`allowPrivilegeEscalation: false`、capabilities はすべて落とします。Service Account のトークンはマウントしません。
@@ -503,7 +502,8 @@ securityContext は `runAsNonRoot`、`readOnlyRootFilesystem`、`allowPrivilegeE
 GitHub Actions では、これに加えて次を確かめます。
 
 - イメージを作り、init container の処理(`bambuctl slicer fetch`)で本物の Bambu Studio を展開し、見本の STL(`testdata/image/cube.stl`)を実際にスライスする。どちらもクラスタと同じく、イメージの利用者と読み取り専用のルートで動かす。必要なライブラリに漏れがないかは、`ldd` と実際のスライスで確かめる。
-- `deploy/` を Kustomize で組み立て、kubeconform で Kubernetes のスキーマに照らす。
+- チャートを `helm lint` し、組み立てたものを kubeconform で Kubernetes のスキーマに照らす。必須の値がないと組み立てが止まることも確かめる。
+- `v*` のタグでは、イメージを `ghcr.io/sat0ken/bambuctl:<タグ>`、チャートを `oci://ghcr.io/sat0ken/charts/bambuctl` に置く。
 
 ## 17. 段階と PR
 
@@ -512,7 +512,7 @@ GitHub Actions では、これに加えて次を確かめます。
 | PR 1 | この設計書 |
 | PR 2 | `serve` の本体: 見張り、`bambu.yaml`、待ち行列(`auto` / `confirm` モード、失敗したら一時停止、再起動からの復帰)、MQTT のつなぎ直し、SQLite、Discord の Bot(通知とボタン) |
 | PR 3 | 画面: GitHub ログイン、アプリの登録と一覧、ダッシュボード、ジョブ、履歴、操作の API、SSE |
-| PR 4 | 配備: `bambuctl slicer fetch`、イメージ、`deploy/` のマニフェスト、CI(イメージの作成と、本物の Bambu Studio でのスライスの確認) |
+| PR 4 | 配備: `bambuctl slicer fetch`、イメージ、Helm のチャート(OCI のレジストリに置く)、CI(イメージの作成と、本物の Bambu Studio でのスライスの確認) |
 | 2 段階目 | 順番の変更、サムネイル(画面と Discord)、AMS のフィラメントの確認(スライス結果の材質・色と、プリンタの報告のスロットを比べる)、夜は始めない設定 |
 | あとで考えるもの | 複数のプリンタ、GitHub の Webhook での即時起動、印刷中に次のジョブを先にスライスする、非公開リポジトリ |
 

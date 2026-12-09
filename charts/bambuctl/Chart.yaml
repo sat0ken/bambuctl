@@ -1,0 +1,10 @@
+apiVersion: v2
+name: bambuctl
+description: bambuctl serve — GitHub のリポジトリを見張って Bambu Lab A1 mini で自動で印刷する
+type: application
+# タグ v0.2.0 の CI が、version を 0.2.0、appVersion を v0.2.0 にして ghcr.io に置きます。
+version: 0.0.0-dev
+appVersion: dev
+home: https://github.com/sat0ken/bambuctl
+sources:
+  - https://github.com/sat0ken/bambuctl
