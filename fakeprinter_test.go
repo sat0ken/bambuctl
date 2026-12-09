@@ -241,6 +241,8 @@ type fakeBroker struct {
 	// its last state (FINISH by default); a print waits on hold, if set,
 	// before ending; step is the time between reports.
 	track    bool
+	burst    bool // send the print's reports with no pause between them
+	silent   bool // send only the last report, as if the others were missed
 	outcome  string
 	hold     chan struct{}
 	step     time.Duration
@@ -317,7 +319,7 @@ func startFakeBroker(t *testing.T, cert tls.Certificate, ftps *fakeFTPS, state s
 		}
 		pub(map[string]any{"print": map[string]any{"command": "project_file", "result": "success", "sequence_id": "20000"}})
 		b.mu.Lock()
-		track, outcome, hold, step := b.track, b.outcome, b.hold, b.step
+		track, outcome, hold, step, burst, silent := b.track, b.outcome, b.hold, b.step, b.burst, b.silent
 		if track {
 			b.subtask, b.taskID = fmt.Sprint(pr["subtask_name"]), fmt.Sprint(pr["task_id"])
 		}
@@ -335,7 +337,12 @@ func startFakeBroker(t *testing.T, cert tls.Certificate, ftps *fakeFTPS, state s
 				if i == 3 && hold != nil {
 					<-hold
 				}
-				time.Sleep(step)
+				if silent && i < 3 {
+					continue
+				}
+				if !burst || i == 0 {
+					time.Sleep(step)
+				}
 				r := map[string]any{"gcode_state": st, "mc_percent": min(i*50, 100), "layer_num": min(i, 2), "total_layer_num": 2}
 				if track {
 					b.mu.Lock()

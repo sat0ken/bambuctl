@@ -25,6 +25,7 @@ type printerLink struct {
 	mu      sync.Mutex
 	p       *printer // nil while disconnected
 	st      status
+	busy    int64 // reports of a busy state, over all connections
 	lastErr string
 	changed chan struct{} // closed and replaced on every change
 }
@@ -42,6 +43,9 @@ type linkState struct {
 	Connected bool
 	Status    status // zero while not connected
 	Error     string // why the last connection failed or dropped
+	// BusyReports counts the printer's reports of a busy state since the
+	// link started, even those overwritten before Status showed them.
+	BusyReports int64
 }
 
 // Known reports whether the printer has said what it is doing.
@@ -54,7 +58,7 @@ func (s linkState) Busy() bool { return busyStates[s.Status.GcodeState] }
 func (l *printerLink) state() (linkState, <-chan struct{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return linkState{Connected: l.p != nil, Status: l.st, Error: l.lastErr}, l.changed
+	return linkState{Connected: l.p != nil, Status: l.st, Error: l.lastErr, BusyReports: l.busy}, l.changed
 }
 
 func (l *printerLink) set(f func()) {
@@ -128,9 +132,15 @@ func (l *printerLink) follow(ctx context.Context, p *printer) error {
 	check := time.NewTicker(time.Minute)
 	defer check.Stop()
 	asked := time.Now()
+	counted := 0
 	for {
 		s, changed := p.snapshot()
-		l.set(func() { l.st = s })
+		n := p.busyCount()
+		l.set(func() {
+			l.st = s
+			l.busy += int64(n - counted)
+		})
+		counted = n
 		select {
 		case <-changed:
 		case <-p.lost:

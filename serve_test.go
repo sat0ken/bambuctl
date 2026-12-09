@@ -913,3 +913,31 @@ func TestServeLogsJSON(t *testing.T) {
 		t.Errorf("text logger: %v", err)
 	}
 }
+
+// Reports that follow each other at once, or that were missed altogether,
+// still end the print the right way.
+func TestServeFollowsQuickOrMissedReports(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		set     func(b *fakeBroker)
+		outcome string
+	}{
+		{"一気に届く", func(b *fakeBroker) { b.burst = true; b.outcome = "FAILED" }, store.JobFailed},
+		{"終わりだけ届く", func(b *fakeBroker) { b.silent = true }, store.JobFinished},
+		{"終わりだけ届く・失敗", func(b *fakeBroker) { b.silent = true; b.outcome = "FAILED" }, store.JobFailed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newServeEnv(t, "")
+			e.broker.set(c.set)
+			e.up.commit("first", map[string]string{"bambu.yaml": stlManifest})
+			e.start(nil)
+			e.addApp()
+			e.up.commit("a", map[string]string{"parts/a.stl": stl("a")})
+			e.check()
+			e.waitState(1, c.outcome)
+			if j, _ := e.st.Job(e.ctx, 1); strings.Contains(j.Error, "印刷中になりません") {
+				t.Errorf("the end was not taken for the print's: %q", j.Error)
+			}
+		})
+	}
+}

@@ -83,6 +83,10 @@ type printer struct {
 	changed chan struct{}  // closed and replaced on every report
 	replies chan startReply
 	reports int // messages received on the report topic
+	// busyReports counts reports of a busy state. Reports can follow
+	// each other faster than fields is read, so a short PREPARE or
+	// RUNNING may never be seen there; it is counted here.
+	busyReports int
 
 	// serialFrom says where the serial number came from, for messages.
 	serialFrom string
@@ -193,9 +197,19 @@ func (p *printer) onReport(_ mqtt.Client, m mqtt.Message) {
 	for k, v := range msg.Print {
 		p.fields[k] = v
 	}
+	if gs, _ := msg.Print["gcode_state"].(string); busyStates[gs] {
+		p.busyReports++
+	}
 	close(p.changed)
 	p.changed = make(chan struct{})
 	p.mu.Unlock()
+}
+
+// busyCount returns how many reports of a busy state have come.
+func (p *printer) busyCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.busyReports
 }
 
 // snapshot returns the current status and a channel closed on the next report.

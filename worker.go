@@ -97,7 +97,7 @@ func (s *server) recoverPrint(ctx context.Context, j store.Job) bool {
 				s.st.MoveJob(ctx, j.ID, []string{store.JobStarting}, store.JobPrinting, "再起動のあとも印刷が続いています")
 				s.setCurrent(&j)
 				defer s.setCurrent(nil)
-				s.followPrint(ctx, j, true)
+				s.followPrint(ctx, j, -1)
 				return true
 			case ownPrint(st, j) && st.GcodeState == "FINISH":
 				s.finish(ctx, j)
@@ -240,6 +240,7 @@ func (s *server) runJob(ctx context.Context, j store.Job) {
 		AMSMapping:    opts.AMS,
 		TaskID:        taskID(j.ID),
 	}
+	before, _ := s.link.state()
 	if err := s.link.startPrint(pj, s.startReply); err != nil {
 		// A refusal leaves the plate as it was; anything else may have
 		// started a print we cannot see.
@@ -249,7 +250,7 @@ func (s *server) runJob(ctx context.Context, j store.Job) {
 	s.st.SetJobState(ctx, j.ID, store.JobPrinting, "")
 	j.StartedAt = time.Now()
 	s.notify.notify(ctx, event{Kind: evStarted, Job: j})
-	s.followPrint(ctx, j, false)
+	s.followPrint(ctx, j, before.BusyReports)
 }
 
 // jobFile is a job's file made ready to upload.
@@ -328,14 +329,26 @@ func (s *server) uploadJob(ctx context.Context, j store.Job, file, remote string
 	}
 }
 
-// followPrint watches a started print until it ends. busy says the print
-// was already seen running.
-func (s *server) followPrint(ctx context.Context, j store.Job, busy bool) {
+// followPrint watches a started print until it ends. busyBefore is the
+// link's count of busy reports before the print was started; -1 means the
+// print was already seen running.
+func (s *server) followPrint(ctx context.Context, j store.Job, busyBefore int64) {
 	began := time.Now()
+	busy := busyBefore < 0
 	for {
 		ls, changed := s.link.state()
 		if ls.Known() {
 			st := ls.Status
+			// A busy report may have been overwritten by the next one; and
+			// if every one was missed (the connection was down), the end
+			// still counts when it carries this job's task id.
+			if ls.BusyReports > busyBefore && busyBefore >= 0 {
+				busy = true
+			}
+			ended := st.GcodeState == "FINISH" || st.GcodeState == "FAILED"
+			if ended && st.TaskID == taskID(j.ID) {
+				busy = true
+			}
 			if ls.Busy() {
 				busy = true
 			} else if busy {
