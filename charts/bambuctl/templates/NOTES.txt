@@ -1,0 +1,8 @@
+bambuctl serve を入れました。
+
+- 画面: {{ .Values.config.serve.base_url }}
+  GitHub の OAuth App の Authorization callback URL は {{ trimSuffix "/" .Values.config.serve.base_url }}/auth/callback にしてください。
+- 初回は init container が Bambu Studio {{ .Values.slicer.version }} をダウンロードして展開するので、起動まで数分かかります。
+    kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "bambuctl.fullname" . }} -c fetch-slicer -f
+- ログ(1 行に 1 つの JSON):
+    kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "bambuctl.fullname" . }} -c serve -f

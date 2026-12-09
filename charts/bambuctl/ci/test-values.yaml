@@ -1,0 +1,16 @@
+# CI でチャートを組み立てて検査するときの値。
+config:
+  host: 192.168.1.50
+  serve:
+    base_url: http://bambuctl.lan
+    auth:
+      allowed_users: [alice]
+secret:
+  values:
+    BAMBU_ACCESS_CODE: "12345678"
+    GITHUB_CLIENT_ID: id
+    GITHUB_CLIENT_SECRET: secret
+    BAMBUCTL_SESSION_KEY: 0123456789abcdef0123456789abcdef
+ingress:
+  enabled: true
+  className: nginx

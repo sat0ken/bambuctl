@@ -393,7 +393,7 @@ host: 192.168.1.50
 printer_model: Bambu Lab A1 mini
 print: { ... }                 # 今と同じ。bambu.yaml に書かれていない値の既定値
 slicer:
-  path: /slicer/current/bin/bambu-studio
+  path: /slicer/current/AppRun
   machine: Bambu Lab A1 mini 0.4 nozzle
   process: 0.20mm Standard @BBL A1M
   filaments: [Bambu PLA Basic @BBL A1M]
@@ -442,8 +442,10 @@ flowchart TB
   link --> main(["main container: bambuctl serve"])
 ```
 
-- 処理は `bambuctl slicer fetch --version 版 --url URL --sha256 値 --dir /slicer` として Go で書き、init container は本体と同じイメージでこのコマンドを実行します。
-- 版、URL、SHA-256 は ConfigMap で決め打ちします。版を上げるときは ConfigMap を書き換え、Pod を作り直します。
+- 処理は `bambuctl slicer fetch -version 版 -url URL -sha256 値 -dir /slicer` として Go で書き、init container は本体と同じイメージでこのコマンドを実行します。このコマンドはふつうのバイナリにも入っています。
+- 展開した版のフォルダには、`AppRun` と `resources/profiles/BBL.json` があることを確かめ、ファイルをすべての利用者が読めるようにして(AppImage はフォルダを 0700 で展開する)、最後に展開済みの印(中身は SHA-256)を書きます。
+- Bambu Studio は `AppRun` から起動します。`AppRun` は、AppImage が `bin/` に同梱している FFmpeg 7 などのライブラリを `LD_LIBRARY_PATH` で読ませ、`LC_ALL=C` にしてから `bin/bambu-studio` を実行します。Ubuntu 24.04 の FFmpeg は 6 なので、`bin/bambu-studio` を直接起動するとライブラリが見つかりません。同じ版の名前で別の AppImage を指したときは、上書きせずに止まります。
+- 版、URL、SHA-256 は Helm の値(`slicer.version`・`slicer.url`・`slicer.sha256`)で決め打ちします。チャートの既定値は、CI で本物のスライスを確かめた版です。版を上げるときは `scripts/slicer-release.sh` の出力で値を書き換えます。値が変われば Pod の定義が変わるので、Pod が作り直されます。
 - 展開した版は PVC に残るので、ダウンロードは版ごとに 1 回だけです。古い版は、新しい版の展開に成功したら消します。
 - AppImage の展開には FUSE は要りません(`--appimage-extract` は AppImage 自身が行う)。
 - Bambu Studio の配布物(AGPL)はイメージに入らず、各クラスタが公式のリリースから直接取ってきます。そのため、イメージは GitHub Container Registry で公開できます。
@@ -455,18 +457,17 @@ flowchart TB
 - `ghcr.io/sat0ken/bambuctl:<版>` として、`v*` のタグで GitHub Actions から作ります。
 - root ではない利用者で動かします。Bambu Studio のデータ置き場(`HOME`)は emptyDir にします。
 
-### 14.3 マニフェスト(`deploy/`)
+### 14.3 マニフェスト(Helm のチャート `charts/bambuctl`)
 
-Kustomize で書きます。ArgoCD からそのまま入れられます。
+Helm のチャートで書き、リリースのたびに OCI のレジストリ(`oci://ghcr.io/sat0ken/charts/bambuctl`)に置きます。ArgoCD からもそのまま入れられます。プリンタの IP、`base_url`、`allowed_users`、Bambu Studio の版などは値で渡し、serve が起動できない値の欠けはインストールの時点で止めます。
 
 | もの | 内容 |
 |---|---|
-| Namespace | `bambuctl` |
 | Deployment | レプリカ 1、`strategy: Recreate`(プリンタを操作する Pod を 1 つに限る)、`nodeSelector: kubernetes.io/arch: amd64`。init container の `fetch-slicer` と main の `serve`。requests は CPU 500m / メモリ 1Gi、limits は CPU 2 / メモリ 3Gi(スライスの最中に使う) |
-| PVC | 5Gi。`/data`(SQLite、git のクローン、FTP 方式のキャッシュ)と `/slicer`(展開した Bambu Studio) |
-| ConfigMap | `config.yaml` と、Bambu Studio の版・URL・SHA-256 |
-| Secret | 13 章の環境変数。リポジトリには見本(`secret.example.yaml`)だけを置く |
-| Service / Ingress | 画面。ホスト名は利用者が決める(例: `bambuctl.lan`) |
+| PVC | 5Gi。`/data`(SQLite、git のクローン、FTP 方式のキャッシュ)と `/slicer`(展開した Bambu Studio)。アンインストールしても残す(`helm.sh/resource-policy: keep`) |
+| ConfigMap | 値の `config` から作る `config.yaml`。`serve.listen`・`serve.data_dir`・`slicer.path` はチャートが決める。中身が変われば Pod を作り直す |
+| Secret | 13 章の環境変数。利用者が作った Secret の名前を `secret.existingSecret` で渡すか、値の `secret.values` からチャートが作る |
+| Service / Ingress | 画面。Ingress は値で有効にし、ホスト名は利用者が決める(例: `bambuctl.lan`) |
 | プローブ | `/healthz`(プロセスが動いている)と `/readyz`(SQLite が開けた) |
 
 securityContext は `runAsNonRoot`、`readOnlyRootFilesystem`、`allowPrivilegeEscalation: false`、capabilities はすべて落とします。Service Account のトークンはマウントしません。
@@ -501,7 +502,9 @@ securityContext は `runAsNonRoot`、`readOnlyRootFilesystem`、`allowPrivilegeE
 
 GitHub Actions では、これに加えて次を確かめます。
 
-- イメージを作り、init container の処理(`bambuctl slicer fetch`)で本物の Bambu Studio を展開し、見本の STL を実際にスライスする。必要なライブラリに漏れがないかを、ここで確かめる。
+- イメージを作り、init container の処理(`bambuctl slicer fetch`)で本物の Bambu Studio を展開し、見本の STL(`testdata/image/cube.stl`)を実際にスライスする。どちらもクラスタと同じく、イメージの利用者と読み取り専用のルートで動かす。必要なライブラリに漏れがないかは、`ldd` と実際のスライスで確かめる。
+- チャートを `helm lint` し、組み立てたものを kubeconform で Kubernetes のスキーマに照らす。必須の値がないと組み立てが止まることも確かめる。
+- `v*` のタグでは、イメージを `ghcr.io/sat0ken/bambuctl:<タグ>`、チャートを `oci://ghcr.io/sat0ken/charts/bambuctl` に置く。
 
 ## 17. 段階と PR
 
@@ -510,7 +513,7 @@ GitHub Actions では、これに加えて次を確かめます。
 | PR 1 | この設計書 |
 | PR 2 | `serve` の本体: 見張り、`bambu.yaml`、待ち行列(`auto` / `confirm` モード、失敗したら一時停止、再起動からの復帰)、MQTT のつなぎ直し、SQLite、Discord の Bot(通知とボタン) |
 | PR 3 | 画面: GitHub ログイン、アプリの登録と一覧、ダッシュボード、ジョブ、履歴、操作の API、SSE |
-| PR 4 | 配備: `bambuctl slicer fetch`、イメージ、`deploy/` のマニフェスト、CI(イメージの作成と、本物の Bambu Studio でのスライスの確認) |
+| PR 4 | 配備: `bambuctl slicer fetch`、イメージ、Helm のチャート(OCI のレジストリに置く)、CI(イメージの作成と、本物の Bambu Studio でのスライスの確認) |
 | 2 段階目 | 順番の変更、サムネイル(画面と Discord)、AMS のフィラメントの確認(スライス結果の材質・色と、プリンタの報告のスロットを比べる)、夜は始めない設定 |
 | あとで考えるもの | 複数のプリンタ、GitHub の Webhook での即時起動、印刷中に次のジョブを先にスライスする、非公開リポジトリ |
 
@@ -519,6 +522,6 @@ GitHub Actions では、これに加えて次を確かめます。
 | 項目 | 確かめ方 |
 |---|---|
 | A1 mini の報告に、印刷開始で送った `task_id` が出てくるか(7.5 の判断に使う) | 実機で `bambuctl status -v` の報告を見る。出てこなければ `subtask_name` とファイル名で判断する |
-| Bambu Studio の Ubuntu 24.04 版の AppImage を、コンテナの中で画面なしで動かすのに必要なライブラリ | PR 4 の CI で、本物を展開してスライスして確かめる |
-| AppImage の中のフォルダ構成(実行ファイルと `resources/profiles` の場所) | 同じく PR 4 の CI で確かめる |
+| Bambu Studio の Ubuntu 24.04 版の AppImage を、コンテナの中で画面なしで動かすのに必要なライブラリ | CI(`image` のジョブ)で、本物を展開してスライスして確かめる |
+| ~~AppImage の中のフォルダ構成(実行ファイルと `resources/profiles` の場所)~~ | CI で確かめた(02.09.02.65)。`AppRun`、`bin/bambu-studio` と同梱のライブラリ、`resources/profiles` |
 | ~~部分クローン(`--filter=blob:none`)で、印刷のたびに必要なファイルだけを取れるか~~ | PR 2 のテスト(`internal/gitrepo`)で確かめた。取ってくるのは、読んだファイルの中身だけ |

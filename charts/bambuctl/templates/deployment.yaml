@@ -1,0 +1,118 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "bambuctl.fullname" . }}
+  labels:
+    {{- include "bambuctl.labels" . | nindent 4 }}
+spec:
+  replicas: 1 # プリンタを操作する Pod は 1 つだけ
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "bambuctl.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "bambuctl.selectorLabels" . | nindent 8 }}
+      annotations:
+        # 設定や秘密の値を変えたら Pod を作り直す
+        checksum/config: {{ include "bambuctl.config" . | sha256sum }}
+        checksum/secret: {{ toJson .Values.secret | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Bambu Studio を公式のリリースから取ってきて /slicer に展開する。
+        # 展開済みの版は PVC に残るので、ダウンロードは版ごとに 1 回だけ。
+        - name: fetch-slicer
+          image: {{ include "bambuctl.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - slicer
+            - fetch
+            - {{ printf "-version=%v" .Values.slicer.version | quote }}
+            - {{ printf "-url=%v" .Values.slicer.url | quote }}
+            - {{ printf "-sha256=%v" .Values.slicer.sha256 | quote }}
+            - -dir=/slicer
+          resources:
+            {{- toYaml .Values.fetchResources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: state, mountPath: /slicer, subPath: slicer}
+            - {name: tmp, mountPath: /tmp}
+      containers:
+        - name: serve
+          image: {{ include "bambuctl.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [serve, -config, /etc/bambuctl/config.yaml]
+          envFrom:
+            - secretRef:
+                name: {{ include "bambuctl.secretName" . }}
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: config, mountPath: /etc/bambuctl, readOnly: true}
+            - {name: state, mountPath: /data, subPath: data}
+            - {name: state, mountPath: /slicer, subPath: slicer, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: home, mountPath: /home/bambuctl} # Bambu Studio の設定の置き場所
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "bambuctl.fullname" . }}
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | default (include "bambuctl.fullname" .) }}
+        - name: tmp
+          emptyDir: {}
+        - name: home
+          emptyDir: {}

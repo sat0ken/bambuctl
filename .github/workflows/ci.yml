@@ -1,8 +1,11 @@
 name: CI
 
 # Every push and pull request is tested and built; the archives are kept as
-# workflow artifacts. Pushing a tag such as v0.1.0 also publishes them as a
-# GitHub release.
+# workflow artifacts. The container image is built and checked with the real
+# Bambu Studio named in the Helm chart's values. Pushing a tag such as v0.1.0
+# also publishes the archives as a GitHub release, the image to
+# ghcr.io/<owner>/bambuctl:<tag> and the chart to
+# oci://ghcr.io/<owner>/charts/bambuctl (version 0.1.0).
 on:
   push:
     branches: [main]
@@ -49,9 +52,122 @@ jobs:
           path: dist/
           retention-days: 30
 
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Lint the chart and check it against the Kubernetes schemas
+        run: |
+          go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
+          helm lint charts/bambuctl -f charts/bambuctl/ci/test-values.yaml
+          helm template bambuctl charts/bambuctl -f charts/bambuctl/ci/test-values.yaml > "$RUNNER_TEMP/chart.yaml"
+          "$(go env GOPATH)/bin/kubeconform" -strict -summary "$RUNNER_TEMP/chart.yaml"
+      - name: Values serve cannot start without are required
+        run: |
+          if helm template bambuctl charts/bambuctl > /dev/null 2> "$RUNNER_TEMP/err.txt"; then
+            echo "::error::The chart rendered without config.host"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/err.txt"
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Version and Bambu Studio release
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "VERSION=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=dev-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          fi
+          {
+            echo "SLICER_VERSION=$(yq '.slicer.version' charts/bambuctl/values.yaml)"
+            echo "SLICER_URL=$(yq '.slicer.url' charts/bambuctl/values.yaml)"
+            echo "SLICER_SHA256=$(yq '.slicer.sha256' charts/bambuctl/values.yaml)"
+          } >> "$GITHUB_ENV"
+      - name: Latest Bambu Studio release (for updating the chart's slicer values)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/slicer-release.sh || true
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: bambuctl:test
+          build-args: VERSION=${{ env.VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/slicer
+          key: bambu-studio-${{ env.SLICER_SHA256 }}
+      # Run as the cluster does: as the image's user, with a read-only root.
+      - name: Fetch Bambu Studio (the init container)
+        run: |
+          mkdir -p "$RUNNER_TEMP/slicer" && chmod 777 "$RUNNER_TEMP/slicer"
+          docker run --rm --read-only --tmpfs /tmp:exec,mode=1777 -v "$RUNNER_TEMP/slicer:/slicer" bambuctl:test \
+            slicer fetch -version "$SLICER_VERSION" -url "$SLICER_URL" -sha256 "$SLICER_SHA256" -dir /slicer
+      - name: Libraries Bambu Studio needs
+        run: |
+          # AppRun points the library path at bin/, where the AppImage carries FFmpeg.
+          docker run --rm -v "$RUNNER_TEMP/slicer:/slicer:ro" -e LD_LIBRARY_PATH=/slicer/current/bin --entrypoint ldd bambuctl:test \
+            /slicer/current/bin/bambu-studio > "$RUNNER_TEMP/ldd.txt" || true
+          if grep 'not found' "$RUNNER_TEMP/ldd.txt"; then
+            docker run --rm -v "$RUNNER_TEMP/slicer:/slicer:ro" --entrypoint sh bambuctl:test -c '
+              cd /slicer/current
+              echo "--- top level"; ls -la
+              echo "--- AppRun"; head -60 AppRun
+              echo "--- bundled libav*/libsw*"; find . \( -name "libav*" -o -name "libsw*" \) | head -20' || true
+            echo "::error::The image lacks libraries Bambu Studio needs"
+            exit 1
+          fi
+      - name: Slice a model with the real Bambu Studio
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" && chmod 777 "$RUNNER_TEMP/out"
+          docker run --rm --read-only --tmpfs /tmp:exec,mode=1777 --tmpfs /home/bambuctl:mode=1777 \
+            -v "$RUNNER_TEMP/slicer:/slicer:ro" -v "$PWD/testdata/image:/work:ro" -v "$RUNNER_TEMP/out:/out" \
+            bambuctl:test slice -config /work/slice.yaml -o /out/cube.gcode.3mf /work/cube.stl
+          unzip -l "$RUNNER_TEMP/out/cube.gcode.3mf"
+          unzip -p "$RUNNER_TEMP/out/cube.gcode.3mf" Metadata/plate_1.gcode > "$RUNNER_TEMP/plate_1.gcode"
+          echo "$(grep -c '^G1 ' "$RUNNER_TEMP/plate_1.gcode") moves"
+          grep -q '^G1 ' "$RUNNER_TEMP/plate_1.gcode"
+      - name: Push to GitHub Container Registry
+        if: github.ref_type == 'tag'
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag bambuctl:test "$image"
+          docker push "$image"
+
+  chart-release:
+    if: github.ref_type == 'tag'
+    needs: [chart, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Push the chart to GitHub Container Registry
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          helm package charts/bambuctl --version "$version" --app-version "$GITHUB_REF_NAME" -d "$RUNNER_TEMP"
+          echo "${{ github.token }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push "$RUNNER_TEMP/bambuctl-$version.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write

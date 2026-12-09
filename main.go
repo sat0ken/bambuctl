@@ -20,6 +20,7 @@ const usage = `使い方:
   bambuctl status [オプション]            プリンタの状態を表示
   bambuctl stop | pause | resume          印刷の中止・一時停止・再開
   bambuctl config [-host IP -code CODE]   設定ファイルのひな形を作る
+  bambuctl slicer fetch [オプション]      Bambu Studio の AppImage を取ってきて展開する
   bambuctl version                        バージョンを表示
 
 スライスされていない 3MF(Bambu Studio のプロジェクト)は、Bambu Studio を
@@ -150,6 +151,8 @@ func main() {
 		err = runControl(cmd, args)
 	case "config":
 		err = runConfig(args)
+	case "slicer":
+		err = runSlicer(args)
 	case "serve":
 		err = runServe(args)
 	case "version", "-version", "--version":
