@@ -42,3 +42,20 @@ slicer:
     - Bambu PLA Basic @BBL A1M
   profiles_dir: ""        # BBL.json のあるディレクトリ。"" なら自動で探す
                           #   例: ~/.config/BambuStudio/system
+
+# bambuctl serve(リポジトリを見張って自動で印刷する)の設定。
+# 詳しくは docs/design.md を見てください。秘密の値は環境変数で渡します:
+#   BAMBU_ACCESS_CODE(プリンタ)、DISCORD_BOT_TOKEN(Discord の Bot)
+serve:
+  listen: ":8080"          # /healthz と /readyz を出すアドレス           (:8080)
+  base_url: ""             # 画面の URL。Discord のリンクに使う。例: http://bambuctl.lan
+  data_dir: /data          # データベースと git のクローンの置き場所
+                           #   (省略時はキャッシュのディレクトリの下)
+  poll_interval: 5m        # リポジトリを確かめる間隔。30s 以上            (5m)
+  max_jobs_per_sync: 5     # 1 回の確認でこれより多ければ保留にする        (5)
+  bed_mode: auto           # auto: 終わったらすぐ次を印刷
+                           # confirm: 「プレートを空けた」が押されるまで待つ (auto)
+  discord:
+    channel_id: ""         # 知らせを送るチャンネルの ID
+    allowed_user_ids: []   # ボタンを押せる人のユーザー ID。空ならボタンなし
+    mention: ""            # 失敗のときのメンション。例: <@234567890123456789>

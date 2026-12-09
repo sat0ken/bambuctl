@@ -212,6 +212,35 @@ sudo dnf install mesa-libOSMesa      # Fedora
 printer_model: "Bambu Lab A1 mini"   # 既定値。"" にすると確認しない
 ```
 
+## 自動印刷サーバー(bambuctl serve)
+
+GitHub の公開リポジトリを見張り、新しいコミットで増えたり変わったりしたモデルを、待ち行列に入れて順に印刷します。設計は [docs/design.md](docs/design.md) にあります。
+
+今はサーバーの本体だけで、アプリ(見張るリポジトリ)を登録する画面は次の段階で入ります。
+
+- 見張るフォルダに `bambu.yaml` を置き、印刷するファイルと条件を書きます。
+
+  ```yaml
+  version: 1
+  defaults:
+    process: 0.20mm Standard @BBL A1M
+  prints:
+    - file: case/top.3mf      # Bambu Studio のプロジェクト
+      plates: [1, 2]
+    - file: parts/*.stl       # 形状だけのファイル
+      process: 0.12mm Fine @BBL A1M
+  ```
+
+- 印刷するかどうかは、ファイルの中身(git の blob)とプレートで決めます。名前を変えただけ、前の中身に戻しただけ、`bambu.yaml` の印刷条件を変えただけでは印刷しません。
+- コミットメッセージに `[skip print]` があれば、そのコミットの変更は印刷しません。
+- 1 回に `max_jobs_per_sync` 件より多く見つかったら、保留にして知らせます。
+- 印刷が失敗したら待ち行列を一時停止します。`bed_mode: confirm` なら、印刷が終わるたびに「プレートを空けた」が押されるまで待ちます。
+- 環境変数 `DISCORD_BOT_TOKEN` があれば、Discord の Bot として知らせ、ボタン(プレートを空けた・次を印刷、片付けた・再開、待ち行列を一時停止、保留を解除)で操作できます。設定は `config.example.yaml` の `serve` を見てください。
+
+```bash
+bambuctl serve -config config.yaml
+```
+
 ## A1 / A1 mini の FTP について
 
 Bambu のプリンタは、FTP のデータ通路も TLS で暗号化して送るのが基本です。ところが A1 / A1 mini はファームウェアによって、暗号化したデータ通路で止まったり失敗したりし、暗号化しない通路(PROT C)なら通ることがあります(bambuddy でも同じ対処をしています)。

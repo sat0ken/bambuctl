@@ -1,0 +1,292 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/sat0ken/bambuctl/internal/gitrepo"
+	"github.com/sat0ken/bambuctl/internal/store"
+)
+
+// serveConfig is the serve section of the config file.
+type serveConfig struct {
+	Listen         string        `yaml:"listen"`
+	BaseURL        string        `yaml:"base_url"`
+	DataDir        string        `yaml:"data_dir"`
+	PollInterval   time.Duration `yaml:"poll_interval"`
+	MaxJobsPerSync int           `yaml:"max_jobs_per_sync"`
+	BedMode        string        `yaml:"bed_mode"`
+	Auth           authConfig    `yaml:"auth"`
+	Discord        discordConfig `yaml:"discord"`
+}
+
+type authConfig struct {
+	AllowedUsers []string `yaml:"allowed_users"`
+}
+
+type discordConfig struct {
+	ChannelID      string   `yaml:"channel_id"`
+	AllowedUserIDs []string `yaml:"allowed_user_ids"`
+	Mention        string   `yaml:"mention"`
+}
+
+// Plate modes.
+const (
+	bedAuto    = "auto"    // the next print starts as soon as one ends
+	bedConfirm = "confirm" // someone says the plate is clear first
+)
+
+// withDefaults fills in what the config file leaves out.
+func (c serveConfig) withDefaults() (serveConfig, error) {
+	if c.Listen == "" {
+		c.Listen = ":8080"
+	}
+	if c.DataDir == "" {
+		dir, err := os.UserCacheDir()
+		if err != nil {
+			return c, errors.New("serve.data_dir を設定してください")
+		}
+		c.DataDir = filepath.Join(dir, "bambuctl", "serve")
+	}
+	if c.PollInterval == 0 {
+		c.PollInterval = 5 * time.Minute
+	}
+	if c.PollInterval < 30*time.Second {
+		return c, fmt.Errorf("serve.poll_interval は 30 秒以上です: %s", c.PollInterval)
+	}
+	if c.MaxJobsPerSync == 0 {
+		c.MaxJobsPerSync = 5
+	}
+	if c.MaxJobsPerSync < 1 {
+		return c, fmt.Errorf("serve.max_jobs_per_sync は 1 以上です: %d", c.MaxJobsPerSync)
+	}
+	if c.BedMode == "" {
+		c.BedMode = bedAuto
+	}
+	if c.BedMode != bedAuto && c.BedMode != bedConfirm {
+		return c, fmt.Errorf("serve.bed_mode は auto か confirm です: %q", c.BedMode)
+	}
+	return c, nil
+}
+
+// defaultPrinter names the one printer of the config file. The tables
+// and button ids carry a printer name for when there are several.
+const defaultPrinter = "default"
+
+// server is bambuctl serve: the watcher, the printer's worker, the
+// Discord bot and the HTTP endpoints, around one database.
+type server struct {
+	cfg     config // the config file, with the printer connection resolved
+	sc      serveConfig
+	st      *store.Store
+	log     *slog.Logger
+	link    *printerLink
+	printer string
+	notify  notifier
+	bot     *discordBot // nil without Discord
+
+	host, code string // printer connection for uploads
+
+	kickCh  chan struct{} // wakes the worker
+	checkCh chan int64    // asks the watcher to check an app now
+	gitMu   sync.Mutex    // one git command on the clones at a time
+	waitMu  sync.Mutex    // one offer of the plate button at a time
+
+	// Timing, shortened by tests.
+	watchTick   time.Duration   // how often the watcher looks for apps due
+	idleCheck   time.Duration   // how often an idle worker looks again
+	retryDelays []time.Duration // waits before upload retries
+	startWait   time.Duration   // how long a started print may take to show
+	recoverWait time.Duration   // how long to wait for the printer after a restart
+	startReply  time.Duration   // how long the printer may take to answer a start
+
+	mu         sync.Mutex
+	current    *store.Job // the job being worked on
+	noticedSeq int64      // the plate wait last announced
+}
+
+func newServer(cfg config, sc serveConfig, st *store.Store, link *printerLink, host, code string, log *slog.Logger) *server {
+	return &server{
+		cfg: cfg, sc: sc, st: st, link: link, host: host, code: code, log: log,
+		printer:     defaultPrinter,
+		notify:      logNotifier{log},
+		kickCh:      make(chan struct{}, 1),
+		checkCh:     make(chan int64, 16),
+		watchTick:   15 * time.Second,
+		idleCheck:   30 * time.Second,
+		retryDelays: []time.Duration{30 * time.Second, 2 * time.Minute, 5 * time.Minute},
+		startWait:   5 * time.Minute,
+		recoverWait: 2 * time.Minute,
+		startReply:  30 * time.Second,
+	}
+}
+
+// kick wakes the worker.
+func (s *server) kick() {
+	select {
+	case s.kickCh <- struct{}{}:
+	default:
+	}
+}
+
+// checkNow asks the watcher to check an app at once.
+func (s *server) checkNow(app int64) {
+	select {
+	case s.checkCh <- app:
+	default:
+	}
+}
+
+// repoDir is where the clone of a repository is kept.
+func (s *server) repoDir(url string) string {
+	h := sha256.Sum256([]byte(url))
+	return filepath.Join(s.sc.DataDir, "repos", hex.EncodeToString(h[:8])+".git")
+}
+
+func (s *server) openRepo(ctx context.Context, url string) (*gitrepo.Repo, error) {
+	return gitrepo.Open(ctx, s.repoDir(url), url)
+}
+
+// run runs everything until ctx ends.
+func (s *server) run(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, f := range []func(context.Context){s.link.run, s.runWatcher, s.runWorker} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f(ctx)
+		}()
+	}
+	wg.Wait()
+}
+
+func (s *server) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "ok")
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := s.st.Ping(ctx); err != nil {
+			http.Error(w, "database: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprintln(w, "ok")
+	})
+	return mux
+}
+
+func runServe(args []string) error {
+	fs, cf, err := newFlagSet("serve", args)
+	if err != nil {
+		return err
+	}
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := cf.resolve(); err != nil {
+		return err
+	}
+	sc, err := cf.cfg.Serve.withDefaults()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(sc.DataDir, 0o700); err != nil {
+		return err
+	}
+	// The FTP data channel mode that worked is remembered next to the
+	// database, which outlives the container.
+	if os.Getenv("XDG_CACHE_HOME") == "" {
+		os.Setenv("XDG_CACHE_HOME", filepath.Join(sc.DataDir, "cache"))
+	}
+	level := slog.LevelInfo
+	if verbose {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+
+	st, err := store.Open(filepath.Join(sc.DataDir, "bambuctl.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	link := newPrinterLink(defaultPrinter, cf.host, cf.serial, cf.code, cf.timeout, log)
+	s := newServer(cf.cfg, sc, st, link, cf.host, cf.code, log)
+
+	if token := os.Getenv("DISCORD_BOT_TOKEN"); token != "" {
+		if sc.Discord.ChannelID == "" {
+			return errors.New("DISCORD_BOT_TOKEN があるときは serve.discord.channel_id を設定してください")
+		}
+		dg, err := discordgo.New("Bot " + token)
+		if err != nil {
+			return err
+		}
+		dg.Identify.Intents = discordgo.IntentsNone // buttons arrive without any intent
+		s.bot = newDiscordBot(dg, sc.Discord, sc.BaseURL, s, log)
+		s.notify = s.bot
+		dg.AddHandler(func(_ *discordgo.Session, i *discordgo.InteractionCreate) {
+			s.bot.onInteraction(ctx, i.Interaction)
+		})
+		// Messages go out over REST without the gateway; it is needed only
+		// for buttons. Keep trying rather than stop printing.
+		go func() {
+			for wait := 5 * time.Second; ; wait = min(2*wait, 5*time.Minute) {
+				err := dg.Open()
+				if err == nil {
+					log.Info("Discord の Gateway につなぎました", "channel", sc.Discord.ChannelID)
+					return
+				}
+				log.Warn("Discord の Gateway につなげません", "err", err, "retry_in", wait)
+				if !sleepCtx(ctx, wait) {
+					return
+				}
+			}
+		}()
+		defer dg.Close()
+		if !s.bot.buttons() {
+			log.Warn("serve.discord.allowed_user_ids が空なので、Discord にはボタンを付けずに知らせます")
+		}
+	} else {
+		log.Info("DISCORD_BOT_TOKEN がないので、出来事はログにだけ書きます")
+	}
+
+	hs := &http.Server{Addr: sc.Listen, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
+	httpErr := make(chan error, 1)
+	go func() { httpErr <- hs.ListenAndServe() }()
+	log.Info("bambuctl serve を始めました", "version", buildVersion(), "listen", sc.Listen, "data", sc.DataDir, "printer", cf.host, "bed_mode", sc.BedMode)
+
+	done := make(chan struct{})
+	go func() {
+		s.run(ctx)
+		close(done)
+	}()
+	select {
+	case err = <-httpErr:
+		stop()
+		err = fmt.Errorf("HTTP サーバーが止まりました: %w", err)
+	case <-ctx.Done():
+		log.Info("終了します")
+	}
+	shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	hs.Shutdown(shut)
+	<-done
+	return err
+}

@@ -61,6 +61,7 @@ type status struct {
 	Layer        int
 	TotalLayers  int
 	SubtaskName  string
+	TaskID       string
 	PrintError   int
 	NozzleTemp   float64
 	BedTemp      float64
@@ -209,6 +210,7 @@ func (p *printer) snapshot() (status, <-chan struct{}) {
 		Layer:        num(f["layer_num"]),
 		TotalLayers:  num(f["total_layer_num"]),
 		SubtaskName:  str(f["subtask_name"]),
+		TaskID:       idString(f["task_id"]),
 		PrintError:   num(f["print_error"]),
 		NozzleTemp:   flt(f["nozzle_temper"]),
 		BedTemp:      flt(f["bed_temper"]),
@@ -236,6 +238,17 @@ func flt(v any) float64 {
 }
 
 func num(v any) int { return int(flt(v)) }
+
+// idString reads an id the printer may send as a string or a number.
+func idString(v any) string {
+	switch v := v.(type) {
+	case string:
+		return v
+	case float64:
+		return strconv.FormatInt(int64(v), 10)
+	}
+	return ""
+}
 
 // publish sends a request. It uses QoS 0, as Home Assistant's Bambu Lab
 // integration does: whether the printer acted on it shows in its reports,
@@ -323,7 +336,8 @@ type printJob struct {
 	FlowCali      string // off, on, auto
 	VibrationCali bool
 	LayerInspect  bool
-	AMSMapping    []int // tray per filament (ams*4+slot, -1 none, 254 external); nil: no AMS
+	AMSMapping    []int  // tray per filament (ams*4+slot, -1 none, 254 external); nil: no AMS
+	TaskID        string // positive 31-bit number; empty: a fresh one
 }
 
 func tristate(s string) int {
@@ -401,10 +415,17 @@ func jobID() string {
 	return strconv.FormatInt(time.Now().UnixMilli()%2147483647+1, 10)
 }
 
+// errPrintRefused is the printer saying no to a print.
+var errPrintRefused = errors.New("プリンタが印刷を拒否しました")
+
 // startPrint sends the job and waits until the printer accepts it, refuses
 // it, or starts preparing.
 func (p *printer) startPrint(j printJob, timeout time.Duration) error {
-	if err := p.publish(j.command(jobID())); err != nil {
+	id := j.TaskID
+	if id == "" {
+		id = jobID()
+	}
+	if err := p.publish(j.command(id)); err != nil {
 		return fmt.Errorf("印刷コマンドを送れません: %w", err)
 	}
 	deadline := time.After(timeout)
@@ -418,7 +439,7 @@ func (p *printer) startPrint(j printJob, timeout time.Duration) error {
 			if strings.EqualFold(r.Result, "success") {
 				return nil
 			}
-			return fmt.Errorf("プリンタが印刷を拒否しました: result=%s reason=%s", r.Result, r.Reason)
+			return fmt.Errorf("%w: result=%s reason=%s", errPrintRefused, r.Result, r.Reason)
 		case <-changed:
 		case <-p.lost:
 			return p.lostError()
