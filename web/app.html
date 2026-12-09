@@ -1,0 +1,46 @@
+{{define "content"}}{{$csrf := .User.CSRF}}{{with .Data}}{{$app := .App}}
+<section class="card">
+  <h2>{{.App.Name}}{{if not .App.Enabled}} <span class="state s-held">一時停止</span>{{end}}</h2>
+  <dl>
+    <dt>リポジトリ</dt><dd>{{.App.RepoURL}}</dd>
+    <dt>ブランチ</dt><dd>{{.App.Branch}}</dd>
+    <dt>フォルダ</dt><dd>{{folder .App.Path}}</dd>
+    <dt>最新のコミット</dt><dd>{{with commitURL .App.RepoURL .App.LastSHA}}<a href="{{.}}">{{end}}{{short .App.LastSHA}}{{if commitURL .App.RepoURL .App.LastSHA}}</a>{{end}}({{ago .App.LastChecked}}に確認)</dd>
+    {{with .App.LastError}}<dt>エラー</dt><dd class="bad">{{.}}</dd>{{end}}
+    <dt>登録</dt><dd>{{clock .App.CreatedAt}}{{with .App.CreatedBy}}・{{.}}{{end}}</dd>
+  </dl>
+  <div class="actions">
+    {{if .App.Enabled}}
+    <form method="post" action="/apps/{{.App.ID}}/check"><input type="hidden" name="csrf" value="{{$csrf}}"><button>今すぐ確かめる</button></form>
+    <form method="post" action="/apps/{{.App.ID}}/disable"><input type="hidden" name="csrf" value="{{$csrf}}"><button>一時停止</button></form>
+    {{else}}
+    <form method="post" action="/apps/{{.App.ID}}/enable"><input type="hidden" name="csrf" value="{{$csrf}}"><button>再開</button></form>
+    {{end}}
+    {{if .Held}}<form method="post" action="/apps/{{.App.ID}}/release"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="primary">保留を解除({{.Held}} 件)</button></form>{{end}}
+  </div>
+</section>
+<section class="card">
+  <h2>ジョブ</h2>
+  {{if .Jobs}}<table class="stack">{{range .Jobs}}{{template "jobrow" .}}{{end}}</table>{{else}}<p class="muted">まだありません。</p>{{end}}
+</section>
+<section class="card">
+  <h2>印刷記録</h2>
+  <p><small class="muted">同じ中身(blob)とプレートの記録があれば、名前を変えても印刷しません。</small></p>
+  <table>
+  {{range .Records}}
+    <tr><td>{{.Path}}{{if ne .Plate 1}} <small>プレート{{.Plate}}</small>{{end}}<br><small class="muted">{{short .Blob}}</small></td>
+    <td><span class="state r-{{.State}}">{{recordState .State}}</span></td>
+    <td>{{if .JobID}}<a href="/jobs/{{.JobID}}">ジョブ {{.JobID}}</a>{{end}}</td>
+    <td><small>{{clock .RecordedAt}}</small></td></tr>
+  {{end}}
+  </table>
+</section>
+<section class="card danger-zone">
+  <h2>削除</h2>
+  <form method="post" action="/apps/{{.App.ID}}/delete">
+    <input type="hidden" name="csrf" value="{{$csrf}}">
+    <p>アプリと、その印刷記録・ジョブを消します。確認のためアプリの名前を入れてください。</p>
+    <input name="confirm" placeholder="{{.App.Name}}" autocomplete="off"> <button class="danger">削除</button>
+  </form>
+</section>
+{{end}}{{end}}

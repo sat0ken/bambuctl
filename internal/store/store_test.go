@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func open(t *testing.T) (*Store, string) {
@@ -138,5 +139,48 @@ func TestMessages(t *testing.T) {
 	s.MessageUsed(ctx, "c", "m1")
 	if ms, _ := s.OpenMessages(ctx, "plate", "default"); len(ms) != 0 {
 		t.Errorf("OpenMessages after use = %+v", ms)
+	}
+}
+
+func TestSessionsAndChanges(t *testing.T) {
+	ctx := context.Background()
+	s, _ := open(t)
+	now := time.Unix(1_800_000_000, 0)
+	s.SetClock(func() time.Time { return now })
+	if err := s.CreateSession(ctx, "h1", Session{Login: "sat0ken", Token: []byte("enc"), ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Session(ctx, "h1"); err != nil || got.Login != "sat0ken" || string(got.Token) != "enc" {
+		t.Errorf("Session = %+v, %v", got, err)
+	}
+	now = now.Add(2 * time.Hour)
+	if _, err := s.Session(ctx, "h1"); err != ErrNotFound {
+		t.Errorf("expired session: %v", err)
+	}
+	s.CreateSession(ctx, "h2", Session{Login: "x", ExpiresAt: now.Add(time.Hour)})
+	if _, err := s.Session(ctx, "h1"); err != ErrNotFound {
+		t.Error("expired session kept")
+	}
+	s.DeleteSession(ctx, "h2")
+	if _, err := s.Session(ctx, "h2"); err != ErrNotFound {
+		t.Error("deleted session kept")
+	}
+
+	ch := s.Changed()
+	a, _ := s.CreateApp(ctx, App{Name: "a", Printer: "p"}, "sha", []Target{{"x.stl", "b", 1}})
+	select {
+	case <-ch:
+	default:
+		t.Error("no change told")
+	}
+	s.TakeIn(ctx, a.ID, Take{SHA: "s2", Jobs: []Job{{Printer: "p", Path: "y.stl", Blob: "c", Plate: 1, State: JobQueued}}})
+	if n, _ := s.QueueCounts(ctx); n[a.ID] != 1 {
+		t.Errorf("QueueCounts = %v", n)
+	}
+	if rs, _ := s.Records(ctx, a.ID, 10); len(rs) != 2 {
+		t.Errorf("Records = %+v", rs)
+	}
+	if js, _ := s.AppJobs(ctx, a.ID, 10); len(js) != 1 {
+		t.Errorf("AppJobs = %+v", js)
 	}
 }

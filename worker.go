@@ -550,6 +550,27 @@ func (s *server) cancelJob(ctx context.Context, id int64, by string) (actionResu
 	return actionResult{done: true, text: "取り消しました。"}, nil
 }
 
+// holdJob keeps a waiting job from printing until it is released.
+func (s *server) holdJob(ctx context.Context, id int64, by string) (actionResult, error) {
+	moved, err := s.st.MoveJob(ctx, id, []string{store.JobQueued}, store.JobHeld, by+" が保留にしました")
+	if err != nil || !moved {
+		return actionResult{text: "待ち行列にあるジョブではありません。"}, err
+	}
+	s.log.Info("ジョブを保留にしました", "job", id, "by", by)
+	return actionResult{done: true, text: "保留にしました。"}, nil
+}
+
+// unholdJob puts one held job back on the queue.
+func (s *server) unholdJob(ctx context.Context, id int64, by string) (actionResult, error) {
+	moved, err := s.st.MoveJob(ctx, id, []string{store.JobHeld}, store.JobQueued, by+" が保留を解除しました")
+	if err != nil || !moved {
+		return actionResult{text: "保留中のジョブではありません。"}, err
+	}
+	s.log.Info("ジョブの保留を解除しました", "job", id, "by", by)
+	s.kick()
+	return actionResult{done: true, text: "待ち行列に入れました。"}, nil
+}
+
 // reprint queues a finished job's file again.
 func (s *server) reprint(ctx context.Context, id int64, by string) (store.Job, error) {
 	j, err := s.st.Job(ctx, id)
