@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -172,14 +173,65 @@ func (s *server) handler() http.Handler {
 	return mux
 }
 
+// serveOut is where serve's log goes; Kubernetes collects stdout.
+var serveOut io.Writer = os.Stdout
+
+// newServeLogger makes serve's logger: JSON lines (for a cluster's log
+// collector) or text, with debug messages when debug is set.
+func newServeLogger(w io.Writer, format string, debug bool) (*slog.Logger, error) {
+	opts := &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+		// Durations as "5s", not as nanoseconds.
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Value.Kind() == slog.KindDuration {
+				a.Value = slog.StringValue(a.Value.Duration().String())
+			}
+			return a
+		},
+	}
+	if debug {
+		opts.Level = slog.LevelDebug
+	}
+	switch format {
+	case "json":
+		return slog.New(slog.NewJSONHandler(w, opts)), nil
+	case "text":
+		return slog.New(slog.NewTextHandler(w, opts)), nil
+	}
+	return nil, fmt.Errorf("-log-format は json か text です: %q", format)
+}
+
 func runServe(args []string) error {
 	fs, cf, err := newFlagSet("serve", args)
 	if err != nil {
 		return err
 	}
+	logFormat := fs.String("log-format", "json", "ログの形式: json(1 行に 1 つの JSON)/ text")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
+	log, err := newServeLogger(serveOut, *logFormat, verbose)
+	if err != nil {
+		return err
+	}
+	// From here on, everything goes to the log, the printer's and the
+	// slicer's messages too.
+	logSink = func(debug bool, msg string) {
+		if debug {
+			log.Debug(msg)
+		} else {
+			log.Info(msg)
+		}
+	}
+	defer func() { logSink = nil }()
+	if err := serve(cf, log); err != nil {
+		log.Error("bambuctl serve が止まりました", "err", err)
+		return errLogged
+	}
+	return nil
+}
+
+func serve(cf *connFlags, log *slog.Logger) error {
 	if err := cf.resolve(); err != nil {
 		return err
 	}
@@ -195,11 +247,6 @@ func runServe(args []string) error {
 	if os.Getenv("XDG_CACHE_HOME") == "" {
 		os.Setenv("XDG_CACHE_HOME", filepath.Join(sc.DataDir, "cache"))
 	}
-	level := slog.LevelInfo
-	if verbose {
-		level = slog.LevelDebug
-	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
 	st, err := store.Open(filepath.Join(sc.DataDir, "bambuctl.db"))
 	if err != nil {

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -853,5 +854,62 @@ func TestServeActions(t *testing.T) {
 	e.srv.setBedMode(e.ctx, defaultPrinter, bedAuto)
 	if ps := e.printerState(); ps.WaitingPlate || ps.BedMode != bedAuto {
 		t.Errorf("printer = %+v", ps)
+	}
+}
+
+func TestServeLogsJSON(t *testing.T) {
+	var buf strings.Builder
+	old := serveOut
+	serveOut = &buf
+	defer func() { serveOut = old }()
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	writeConfig(t, path, "host: 127.0.0.1\naccess_code: x\nserve:\n  bed_mode: manual\n")
+	if err := runServe([]string{"-config", path}); err != errLogged {
+		t.Fatalf("runServe = %v", err)
+	}
+	if logSink != nil {
+		t.Error("logSink left set")
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	var rec map[string]any
+	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &rec) != nil {
+		t.Fatalf("log is not JSON lines:\n%s", buf.String())
+	}
+	if rec["level"] != "ERROR" || !strings.Contains(fmt.Sprint(rec["err"]), "bed_mode") {
+		t.Errorf("log = %v", rec)
+	}
+
+	// The printer's and slicer's messages go to the same log.
+	log, err := newServeLogger(&buf, "json", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	verbose = true
+	defer func() { verbose = false }()
+	logSink = func(debug bool, msg string) {
+		if debug {
+			log.Debug(msg)
+		} else {
+			log.Info(msg)
+		}
+	}
+	defer func() { logSink = nil }()
+	logf("スライス完了(%d秒)", 3)
+	log.Warn("送信に失敗しました。試し直します", "retry_in", 30*time.Second)
+	debugf("MQTT: 接続しました")
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if !json.Valid([]byte(line)) {
+			t.Errorf("not JSON: %s", line)
+		}
+	}
+	if !strings.Contains(buf.String(), `"msg":"スライス完了(3秒)"`) || !strings.Contains(buf.String(), `"level":"DEBUG"`) || !strings.Contains(buf.String(), `"retry_in":"30s"`) {
+		t.Errorf("log:\n%s", buf.String())
+	}
+	if _, err := newServeLogger(&buf, "xml", false); err == nil {
+		t.Error("-log-format xml accepted")
+	}
+	if l, err := newServeLogger(&buf, "text", false); err != nil || l == nil {
+		t.Errorf("text logger: %v", err)
 	}
 }

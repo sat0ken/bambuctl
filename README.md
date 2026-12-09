@@ -243,6 +243,8 @@ GitHub の公開リポジトリを見張り、新しいコミットで増えた�
 bambuctl serve -config config.yaml
 ```
 
+ログは stdout に、1 行に 1 つの JSON で出します(k8s のログの収集向け)。手元で読むなら `-log-format text`、通信の詳細も出すなら `-v` を付けます。
+
 `serve` は、リリースの `bambuctl-serve_<版>_linux_*` か、`-tags serve` を付けてビルドしたバイナリにだけ入っています(`go install -tags serve github.com/sat0ken/bambuctl@latest`)。ふつうのバイナリには、データベースや Discord のライブラリを入れていません。
 
 ## A1 / A1 mini の FTP について

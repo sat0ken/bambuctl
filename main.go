@@ -164,6 +164,9 @@ func main() {
 	if errors.Is(err, flag.ErrHelp) {
 		os.Exit(0)
 	}
+	if errors.Is(err, errLogged) {
+		os.Exit(1)
+	}
 	if err != nil {
 		live.done()
 		fmt.Fprintln(os.Stderr, "エラー:", err)
@@ -171,8 +174,19 @@ func main() {
 	}
 }
 
+// errLogged is an error already written to the log: main only exits.
+var errLogged = errors.New("ログに書きました")
+
+// logSink, when set (by serve), takes the messages of logf and debugf
+// instead of the terminal.
+var logSink func(debug bool, msg string)
+
 // logf prints a message to stderr, above the progress line if one is up.
 func logf(format string, args ...any) {
+	if logSink != nil {
+		logSink(false, fmt.Sprintf(format, args...))
+		return
+	}
 	live.println(fmt.Sprintf(format, args...))
 }
 
@@ -180,9 +194,14 @@ func logf(format string, args ...any) {
 var verbose bool
 
 func debugf(format string, args ...any) {
-	if verbose {
-		live.println("[詳細] " + fmt.Sprintf(format, args...))
+	if !verbose {
+		return
 	}
+	if logSink != nil {
+		logSink(true, fmt.Sprintf(format, args...))
+		return
+	}
+	live.println("[詳細] " + fmt.Sprintf(format, args...))
 }
 
 func parseTristate(flagName, yamlName, v string) error {
