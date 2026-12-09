@@ -26,6 +26,7 @@ type config struct {
 	PrinterModel string      `yaml:"printer_model"`
 	Print        printConfig `yaml:"print"`
 	Slicer       sliceConfig `yaml:"slicer"`
+	Serve        serveConfig `yaml:"serve,omitempty"`
 
 	path string // where it was read from, for messages
 }

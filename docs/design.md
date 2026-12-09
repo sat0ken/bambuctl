@@ -139,7 +139,7 @@ prints:
 アプリごとに、`poll_interval`(既定 5 分)ごとに次を行います。画面の「今すぐ確かめる」でも同じことをします。
 
 1. `git ls-remote <repo> refs/heads/<branch>` で最新のコミットを調べる。前回と同じなら終わり。
-2. アプリ専用のクローン(PVC の上、`--filter=blob:none` の部分クローン)に `git fetch` する。ファイルの中身は、印刷するときに必要なものだけを取ってくる。
+2. リポジトリごとのクローン(PVC の上、`--filter=blob:none` の部分クローン)に `git fetch` する。ファイルの中身は、印刷するときに必要なものだけを取ってくる。
 3. 新しいコミットの `bambu.yaml` を読み、`git ls-tree -r` のファイル一覧と突き合わせて、印刷対象(パス、blob ID、プレート)を並べる。
 4. 印刷記録にない印刷対象を、印刷する候補にする。
 5. 候補ごとに、前回のコミットからの間にそのファイルを変えたコミットを調べる。すべてのメッセージに `[skip print]` があれば、印刷せずに記録だけする(状態 `skipped`)。
@@ -186,7 +186,7 @@ stateDiagram-v2
   printing --> finished
   printing --> failed
   slicing --> failed
-  uploading --> queued: 再試行(3 回まで)
+  uploading --> queued: プリンタが使用中になった
   uploading --> failed
   starting --> failed
   queued --> canceled
@@ -445,6 +445,7 @@ flowchart TB
 ### 14.2 イメージ
 
 - Ubuntu 24.04 をもとに、Bambu Studio の Ubuntu 24.04 版が動くのに必要なライブラリ(OSMesa、GTK、WebKitGTK など)と、`git`、`ca-certificates` を入れます。
+- バイナリは `-tags serve` でビルドしたもの(リリースの `bambuctl-serve` と同じ)を入れます。ふつうのリリースのバイナリは、コマンドだけで `serve` を含みません。
 - `ghcr.io/sat0ken/bambuctl:<版>` として、`v*` のタグで GitHub Actions から作ります。
 - root ではない利用者で動かします。Bambu Studio のデータ置き場(`HOME`)は emptyDir にします。
 
@@ -514,4 +515,4 @@ GitHub Actions では、これに加えて次を確かめます。
 | A1 mini の報告に、印刷開始で送った `task_id` が出てくるか(7.5 の判断に使う) | 実機で `bambuctl status -v` の報告を見る。出てこなければ `subtask_name` とファイル名で判断する |
 | Bambu Studio の Ubuntu 24.04 版の AppImage を、コンテナの中で画面なしで動かすのに必要なライブラリ | PR 4 の CI で、本物を展開してスライスして確かめる |
 | AppImage の中のフォルダ構成(実行ファイルと `resources/profiles` の場所) | 同じく PR 4 の CI で確かめる |
-| 部分クローン(`--filter=blob:none`)で、印刷のたびに必要なファイルだけを取れるか | PR 2 のテストで確かめる |
+| ~~部分クローン(`--filter=blob:none`)で、印刷のたびに必要なファイルだけを取れるか~~ | PR 2 のテスト(`internal/gitrepo`)で確かめた。取ってくるのは、読んだファイルの中身だけ |

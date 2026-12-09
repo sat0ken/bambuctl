@@ -38,6 +38,11 @@ BAMBU_ACCESS_CODE、設定ファイルの順に探します。-serial を省く�
 各コマンドのオプションは bambuctl <コマンド> -h で表示します。
 `
 
+// usageText is usage with the commands this build has.
+func usageText() string {
+	return strings.Replace(usage, "  bambuctl version", serveUsage+"  bambuctl version", 1)
+}
+
 // connFlags are the options every command takes.
 type connFlags struct {
 	cfg                config
@@ -128,7 +133,7 @@ func parse(fs *flag.FlagSet, args []string) ([]string, error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, usage, defaultConfigPath())
+		fmt.Fprintf(os.Stderr, usageText(), defaultConfigPath())
 		os.Exit(2)
 	}
 	var err error
@@ -145,17 +150,22 @@ func main() {
 		err = runControl(cmd, args)
 	case "config":
 		err = runConfig(args)
+	case "serve":
+		err = runServe(args)
 	case "version", "-version", "--version":
 		fmt.Println("bambuctl", buildVersion())
 	case "-h", "-help", "--help", "help":
-		fmt.Fprintf(os.Stdout, usage, defaultConfigPath())
+		fmt.Fprintf(os.Stdout, usageText(), defaultConfigPath())
 	default:
 		fmt.Fprintf(os.Stderr, "不明なコマンド: %s\n\n", cmd)
-		fmt.Fprintf(os.Stderr, usage, defaultConfigPath())
+		fmt.Fprintf(os.Stderr, usageText(), defaultConfigPath())
 		os.Exit(2)
 	}
 	if errors.Is(err, flag.ErrHelp) {
 		os.Exit(0)
+	}
+	if errors.Is(err, errLogged) {
+		os.Exit(1)
 	}
 	if err != nil {
 		live.done()
@@ -164,8 +174,19 @@ func main() {
 	}
 }
 
+// errLogged is an error already written to the log: main only exits.
+var errLogged = errors.New("ログに書きました")
+
+// logSink, when set (by serve), takes the messages of logf and debugf
+// instead of the terminal.
+var logSink func(debug bool, msg string)
+
 // logf prints a message to stderr, above the progress line if one is up.
 func logf(format string, args ...any) {
+	if logSink != nil {
+		logSink(false, fmt.Sprintf(format, args...))
+		return
+	}
 	live.println(fmt.Sprintf(format, args...))
 }
 
@@ -173,9 +194,14 @@ func logf(format string, args ...any) {
 var verbose bool
 
 func debugf(format string, args ...any) {
-	if verbose {
-		live.println("[詳細] " + fmt.Sprintf(format, args...))
+	if !verbose {
+		return
 	}
+	if logSink != nil {
+		logSink(true, fmt.Sprintf(format, args...))
+		return
+	}
+	live.println("[詳細] " + fmt.Sprintf(format, args...))
 }
 
 func parseTristate(flagName, yamlName, v string) error {

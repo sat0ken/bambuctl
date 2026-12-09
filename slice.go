@@ -268,6 +268,11 @@ func (p *preparedFile) Close() {
 // is a project that has not been sliced. savePath, if not empty, receives a
 // copy of the sliced file.
 func prepare(input string, plate int, cfg config, savePath string, logf func(string, ...any)) (*preparedFile, error) {
+	return prepareCtx(context.Background(), input, plate, cfg, savePath, logf)
+}
+
+// prepareCtx is prepare that stops slicing when ctx ends.
+func prepareCtx(ctx context.Context, input string, plate int, cfg config, savePath string, logf func(string, ...any)) (*preparedFile, error) {
 	base := filepath.Base(input)
 	if !isModelFile(input) {
 		return nil, fmt.Errorf("%s は .3mf / .stl / .obj / .step のどれでもありません", input)
@@ -321,7 +326,7 @@ func prepare(input string, plate int, cfg config, savePath string, logf func(str
 		logf("%s にはスライスの設定がないので、設定ファイルのプロファイルでスライスします(%s)", base, slicer)
 		logf("  %s", profiles.describe())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.Slicer.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, cfg.Slicer.Timeout)
 	defer cancel()
 	began := time.Now()
 	out, err := sliceProject(ctx, slicer, input, plate, dir, settings)

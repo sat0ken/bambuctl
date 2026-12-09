@@ -38,6 +38,8 @@ Bambu Lab のプリンタ(A1 mini を想定)へ、Bambu Studio を開かずに�
 | Windows | `bambuctl_<版>_windows_amd64.zip` |
 | Linux | `bambuctl_<版>_linux_amd64.tar.gz` / `linux_arm64` |
 
+これらはコマンド(print、status など)だけのバイナリです。自動印刷サーバー(`bambuctl serve`)入りのものは `bambuctl-serve_<版>_linux_amd64.tar.gz` / `linux_arm64` で、コマンドもすべて使えます。
+
 macOS では署名していないため、ブラウザでダウンロードしたものは初回に「開発元を確認できない」と止められます。展開したあとに次を実行してください。
 
 ```sh
@@ -212,6 +214,39 @@ sudo dnf install mesa-libOSMesa      # Fedora
 printer_model: "Bambu Lab A1 mini"   # 既定値。"" にすると確認しない
 ```
 
+## 自動印刷サーバー(bambuctl serve)
+
+GitHub の公開リポジトリを見張り、新しいコミットで増えたり変わったりしたモデルを、待ち行列に入れて順に印刷します。設計は [docs/design.md](docs/design.md) にあります。
+
+今はサーバーの本体だけで、アプリ(見張るリポジトリ)を登録する画面は次の段階で入ります。
+
+- 見張るフォルダに `bambu.yaml` を置き、印刷するファイルと条件を書きます。
+
+  ```yaml
+  version: 1
+  defaults:
+    process: 0.20mm Standard @BBL A1M
+  prints:
+    - file: case/top.3mf      # Bambu Studio のプロジェクト
+      plates: [1, 2]
+    - file: parts/*.stl       # 形状だけのファイル
+      process: 0.12mm Fine @BBL A1M
+  ```
+
+- 印刷するかどうかは、ファイルの中身(git の blob)とプレートで決めます。名前を変えただけ、前の中身に戻しただけ、`bambu.yaml` の印刷条件を変えただけでは印刷しません。
+- コミットメッセージに `[skip print]` があれば、そのコミットの変更は印刷しません。
+- 1 回に `max_jobs_per_sync` 件より多く見つかったら、保留にして知らせます。
+- 印刷が失敗したら待ち行列を一時停止します。`bed_mode: confirm` なら、印刷が終わるたびに「プレートを空けた」が押されるまで待ちます。
+- 環境変数 `DISCORD_BOT_TOKEN` があれば、Discord の Bot として知らせ、ボタン(プレートを空けた・次を印刷、片付けた・再開、待ち行列を一時停止、保留を解除)で操作できます。設定は `config.example.yaml` の `serve` を見てください。
+
+```bash
+bambuctl serve -config config.yaml
+```
+
+ログは stdout に、1 行に 1 つの JSON で出します(k8s のログの収集向け)。手元で読むなら `-log-format text`、通信の詳細も出すなら `-v` を付けます。
+
+`serve` は、リリースの `bambuctl-serve_<版>_linux_*` か、`-tags serve` を付けてビルドしたバイナリにだけ入っています(`go install -tags serve github.com/sat0ken/bambuctl@latest`)。ふつうのバイナリには、データベースや Discord のライブラリを入れていません。
+
 ## A1 / A1 mini の FTP について
 
 Bambu のプリンタは、FTP のデータ通路も TLS で暗号化して送るのが基本です。ところが A1 / A1 mini はファームウェアによって、暗号化したデータ通路で止まったり失敗したりし、暗号化しない通路(PROT C)なら通ることがあります(bambuddy でも同じ対処をしています)。
@@ -244,6 +279,8 @@ bambuctl status -v
 
 GitHub Actions(`.github/workflows/ci.yml`)が、プッシュとプルリクエストのたびにテストし、macOS / Windows / Linux 向けのバイナリを作ります。できたものは Actions の実行結果の Artifacts から取れます。
 
+コマンドだけの `bambuctl_<版>_<OS>_<CPU>` と、`serve` 入りの `bambuctl-serve_<版>_linux_<CPU>`(`-tags serve` でビルド)の 2 種類を作ります。
+
 `v` で始まるタグをプッシュすると、同じバイナリを添えた GitHub のリリースを作ります。
 
 ```sh
@@ -258,5 +295,6 @@ git push origin v0.1.0
 実機がなくても、テストの中で偽のプリンタ(FTPS サーバと MQTT ブローカー)を立てて、アップロードから印刷開始・完了までを確認します。
 
 ```sh
-go test ./...
+go test ./...              # コマンドだけのビルド
+go test -tags serve ./...  # serve 入りのビルド(serve のテストも含む)
 ```

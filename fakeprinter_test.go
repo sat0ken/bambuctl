@@ -235,6 +235,33 @@ type fakeBroker struct {
 	mu       sync.Mutex
 	commands []map[string]any
 	qos      []byte // QoS of every request received
+
+	// For serve tests, set under mu. track makes the simulated print
+	// change the state pushall reports, with the job's names; outcome is
+	// its last state (FINISH by default); a print waits on hold, if set,
+	// before ending; step is the time between reports.
+	track    bool
+	burst    bool // send the print's reports with no pause between them
+	silent   bool // send only the last report, as if the others were missed
+	outcome  string
+	hold     chan struct{}
+	step     time.Duration
+	subtask  string
+	taskID   string
+	pushalls int
+}
+
+// set changes the fake's settings under its lock.
+func (b *fakeBroker) set(f func(b *fakeBroker)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	f(b)
+}
+
+// report publishes a report as the printer.
+func (b *fakeBroker) report(v map[string]any) {
+	p, _ := json.Marshal(map[string]any{"print": v})
+	b.srv.Publish("device/"+testSerial+"/report", p, false, 0)
 }
 
 func startFakeBroker(t *testing.T, cert tls.Certificate, ftps *fakeFTPS, state string) *fakeBroker {
@@ -265,7 +292,14 @@ func startFakeBroker(t *testing.T, cert tls.Certificate, ftps *fakeFTPS, state s
 			srv.Publish(report, p, false, 0)
 		}
 		if msg["pushing"]["command"] == "pushall" {
-			pub(map[string]any{"print": map[string]any{"gcode_state": b.state, "sdcard": true, "mc_percent": 0, "nozzle_temper": 25.0}})
+			b.mu.Lock()
+			b.pushalls++
+			r := map[string]any{"gcode_state": b.state, "sdcard": true, "mc_percent": 0, "nozzle_temper": 25.0}
+			if b.track {
+				r["subtask_name"], r["task_id"] = b.subtask, b.taskID
+			}
+			b.mu.Unlock()
+			pub(map[string]any{"print": r})
 			return
 		}
 		pr := msg["print"]
@@ -284,12 +318,39 @@ func startFakeBroker(t *testing.T, cert tls.Certificate, ftps *fakeFTPS, state s
 			return
 		}
 		pub(map[string]any{"print": map[string]any{"command": "project_file", "result": "success", "sequence_id": "20000"}})
+		b.mu.Lock()
+		track, outcome, hold, step, burst, silent := b.track, b.outcome, b.hold, b.step, b.burst, b.silent
+		if track {
+			b.subtask, b.taskID = fmt.Sprint(pr["subtask_name"]), fmt.Sprint(pr["task_id"])
+		}
+		b.mu.Unlock()
+		if outcome == "" {
+			outcome = "FINISH"
+		}
+		if step == 0 {
+			step = 20 * time.Millisecond
+		}
 		b.progress.Add(1)
 		go func() {
 			defer b.progress.Done()
-			for i, st := range []string{"PREPARE", "RUNNING", "RUNNING", "FINISH"} {
-				time.Sleep(20 * time.Millisecond)
-				pub(map[string]any{"print": map[string]any{"gcode_state": st, "mc_percent": min(i*50, 100), "layer_num": min(i, 2), "total_layer_num": 2}})
+			for i, st := range []string{"PREPARE", "RUNNING", "RUNNING", outcome} {
+				if i == 3 && hold != nil {
+					<-hold
+				}
+				if silent && i < 3 {
+					continue
+				}
+				if !burst || i == 0 {
+					time.Sleep(step)
+				}
+				r := map[string]any{"gcode_state": st, "mc_percent": min(i*50, 100), "layer_num": min(i, 2), "total_layer_num": 2}
+				if track {
+					b.mu.Lock()
+					b.state = st
+					r["subtask_name"], r["task_id"] = b.subtask, b.taskID
+					b.mu.Unlock()
+				}
+				pub(map[string]any{"print": r})
 			}
 		}()
 	})
