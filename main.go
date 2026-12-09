@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,12 +15,13 @@ import (
 )
 
 const usage = `使い方:
-  bambuctl print  [オプション] FILE.3mf   アップロードして印刷を開始
+  bambuctl print  [オプション] FILE.3mf   アップロードして印刷を開始(MakerWorld のモデルの URL も可)
   bambuctl upload [オプション] FILE.3mf   SDカードへアップロードのみ
   bambuctl slice  [オプション] FILE.3mf   スライスだけして .gcode.3mf を保存
   bambuctl status [オプション]            プリンタの状態を表示
   bambuctl stop | pause | resume          印刷の中止・一時停止・再開
   bambuctl config [-host IP -code CODE]   設定ファイルのひな形を作る
+  bambuctl login  [-account MAIL]         Bambu Lab のアカウントにログイン(MakerWorld から取るとき)
   bambuctl slicer fetch [オプション]      Bambu Studio の AppImage を取ってきて展開する
   bambuctl version                        バージョンを表示
 
@@ -153,6 +155,8 @@ func main() {
 		err = runConfig(args)
 	case "slicer":
 		err = runSlicer(args)
+	case "login":
+		err = runLogin(args)
 	case "serve":
 		err = runServe(args)
 	case "version", "-version", "--version":
@@ -244,7 +248,7 @@ func runPrint(args []string, start bool) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return fmt.Errorf("ファイルを1つ指定してください: bambuctl %s [オプション] FILE.3mf", name)
+		return fmt.Errorf("ファイルか MakerWorld の URL を1つ指定してください: bambuctl %s [オプション] FILE.3mf", name)
 	}
 	file := pos[0]
 	if err := cf.resolve(); err != nil {
@@ -252,6 +256,11 @@ func runPrint(args []string, start bool) error {
 	}
 	if *plate < 1 {
 		return fmt.Errorf("-plate(設定ファイルでは plate)は1以上です: %d", *plate)
+	}
+	if isMakerWorld(file) {
+		if file, err = fetchMakerWorld(context.Background(), file, cf.cfg, logf); err != nil {
+			return err
+		}
 	}
 	if start {
 		if err := parseTristate("bed-level", "bed_level", job.BedLevel); err != nil {
@@ -347,11 +356,16 @@ func runSlice(args []string) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("ファイルを1つ指定してください: bambuctl slice [オプション] FILE.3mf")
+		return errors.New("ファイルか MakerWorld の URL を1つ指定してください: bambuctl slice [オプション] FILE.3mf")
 	}
 	file := pos[0]
 	if *plate < 1 {
 		return fmt.Errorf("-plate は1以上です: %d", *plate)
+	}
+	if isMakerWorld(file) {
+		if file, err = fetchMakerWorld(context.Background(), file, cf.cfg, logf); err != nil {
+			return err
+		}
 	}
 	if *out == "" {
 		*out = defaultSavePath(file)
