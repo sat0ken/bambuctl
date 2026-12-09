@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -196,9 +197,7 @@ func download(ctx context.Context, src slicerSource, dir, dest string, logf func
 	if _, _, err := extractedLayout(root); err != nil {
 		return err
 	}
-	// The AppImage may extract its root as 0700; others (a backup, a
-	// cache, a container with another user) may read it.
-	if err := os.Chmod(root, 0o755); err != nil {
+	if err := readableByAll(root); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(root, extractedMark), []byte(src.SHA256+"\n"), 0o644); err != nil {
@@ -208,10 +207,32 @@ func download(ctx context.Context, src slicerSource, dir, dest string, logf func
 	return os.Rename(root, dest)
 }
 
+// readableByAll opens the extracted files to every user: the AppImage
+// extracts folders as 0700, and a backup, a cache or a container running as
+// another user may read them. They are a public download.
+func readableByAll(root string) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink != 0 {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode().Perm() | 0o444
+		if d.IsDir() || mode&0o100 != 0 {
+			mode |= 0o111
+		}
+		return os.Chmod(p, mode)
+	})
+}
+
 // extractedLayout finds the executable and the system profiles in an
-// extracted AppImage.
+// extracted AppImage. AppRun comes first: it points the library path at the
+// FFmpeg and other libraries the AppImage carries in bin/, then runs
+// bin/bambu-studio.
 func extractedLayout(root string) (slicer, profiles string, err error) {
-	for _, c := range []string{"bin/bambu-studio", "AppRun"} {
+	for _, c := range []string{"AppRun", "bin/bambu-studio"} {
 		p := filepath.Join(root, c)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 			slicer = p
@@ -219,7 +240,7 @@ func extractedLayout(root string) (slicer, profiles string, err error) {
 		}
 	}
 	if slicer == "" {
-		return "", "", fmt.Errorf("%s に Bambu Studio の実行ファイル(bin/bambu-studio)がありません", root)
+		return "", "", fmt.Errorf("%s に Bambu Studio の実行ファイル(AppRun か bin/bambu-studio)がありません", root)
 	}
 	profiles = filepath.Join(root, "resources", "profiles")
 	if _, err := os.Stat(filepath.Join(profiles, "BBL.json")); err != nil {

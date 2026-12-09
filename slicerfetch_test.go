@@ -19,9 +19,9 @@ func fakeAppImage(label string) []byte {
 	return []byte(`#!/bin/sh
 [ "$1" = --appimage-extract ] || exit 3
 mkdir -p squashfs-root/bin squashfs-root/resources/profiles
-chmod 700 squashfs-root
 printf '#!/bin/sh\necho ` + label + `\n' > squashfs-root/bin/bambu-studio
-chmod 755 squashfs-root/bin/bambu-studio
+printf '#!/bin/sh\nexec "$(dirname "$0")/bin/bambu-studio" "$@"\n' > squashfs-root/AppRun
+chmod 700 squashfs-root squashfs-root/bin squashfs-root/bin/bambu-studio squashfs-root/AppRun
 echo '{}' > squashfs-root/resources/profiles/BBL.json
 `)
 }
@@ -94,17 +94,19 @@ func TestSlicerFetch(t *testing.T) {
 	if err != nil || !res.Downloaded {
 		t.Fatalf("fetch v1 = %+v, %v", res, err)
 	}
-	if st, err := os.Stat(filepath.Join(dir, "v1")); err != nil || st.Mode().Perm() != 0o755 {
-		t.Errorf("v1 mode = %v, %v", st.Mode(), err)
+	for p, want := range map[string]os.FileMode{"v1": 0o755, "v1/bin": 0o755, "v1/bin/bambu-studio": 0o755, "v1/resources/profiles/BBL.json": 0o644} {
+		if st, err := os.Stat(filepath.Join(dir, p)); err != nil || st.Mode().Perm() != want {
+			t.Errorf("%s mode = %v, %v", p, st.Mode(), err)
+		}
 	}
 	current := filepath.Join(dir, "current", "bin", "bambu-studio")
 	if b, _ := os.ReadFile(current); !strings.Contains(string(b), "v1") {
 		t.Fatalf("current = %q", b)
 	}
-	if res.Slicer != filepath.Join(dir, "v1", "bin", "bambu-studio") || res.Profiles != filepath.Join(dir, "v1", "resources", "profiles") {
+	if res.Slicer != filepath.Join(dir, "v1", "AppRun") || res.Profiles != filepath.Join(dir, "v1", "resources", "profiles") {
 		t.Errorf("layout = %+v", res)
 	}
-	slicer, err := findSlicer(current)
+	slicer, err := findSlicer(filepath.Join(dir, "current", "AppRun"))
 	if err != nil {
 		t.Fatal(err)
 	}

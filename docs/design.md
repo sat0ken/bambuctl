@@ -393,7 +393,7 @@ host: 192.168.1.50
 printer_model: Bambu Lab A1 mini
 print: { ... }                 # 今と同じ。bambu.yaml に書かれていない値の既定値
 slicer:
-  path: /slicer/current/bin/bambu-studio
+  path: /slicer/current/AppRun
   machine: Bambu Lab A1 mini 0.4 nozzle
   process: 0.20mm Standard @BBL A1M
   filaments: [Bambu PLA Basic @BBL A1M]
@@ -443,7 +443,8 @@ flowchart TB
 ```
 
 - 処理は `bambuctl slicer fetch -version 版 -url URL -sha256 値 -dir /slicer` として Go で書き、init container は本体と同じイメージでこのコマンドを実行します。このコマンドはふつうのバイナリにも入っています。
-- 展開した版のフォルダには、`bin/bambu-studio` と `resources/profiles/BBL.json` があることを確かめ、最後に展開済みの印(中身は SHA-256)を書きます。同じ版の名前で別の AppImage を指したときは、上書きせずに止まります。
+- 展開した版のフォルダには、`AppRun` と `resources/profiles/BBL.json` があることを確かめ、ファイルをすべての利用者が読めるようにして(AppImage はフォルダを 0700 で展開する)、最後に展開済みの印(中身は SHA-256)を書きます。
+- Bambu Studio は `AppRun` から起動します。`AppRun` は、AppImage が `bin/` に同梱している FFmpeg 7 などのライブラリを `LD_LIBRARY_PATH` で読ませ、`LC_ALL=C` にしてから `bin/bambu-studio` を実行します。Ubuntu 24.04 の FFmpeg は 6 なので、`bin/bambu-studio` を直接起動するとライブラリが見つかりません。同じ版の名前で別の AppImage を指したときは、上書きせずに止まります。
 - 版、URL、SHA-256 は Helm の値(`slicer.version`・`slicer.url`・`slicer.sha256`)で決め打ちします。チャートの既定値は、CI で本物のスライスを確かめた版です。版を上げるときは `scripts/slicer-release.sh` の出力で値を書き換えます。値が変われば Pod の定義が変わるので、Pod が作り直されます。
 - 展開した版は PVC に残るので、ダウンロードは版ごとに 1 回だけです。古い版は、新しい版の展開に成功したら消します。
 - AppImage の展開には FUSE は要りません(`--appimage-extract` は AppImage 自身が行う)。
@@ -522,5 +523,5 @@ GitHub Actions では、これに加えて次を確かめます。
 |---|---|
 | A1 mini の報告に、印刷開始で送った `task_id` が出てくるか(7.5 の判断に使う) | 実機で `bambuctl status -v` の報告を見る。出てこなければ `subtask_name` とファイル名で判断する |
 | Bambu Studio の Ubuntu 24.04 版の AppImage を、コンテナの中で画面なしで動かすのに必要なライブラリ | CI(`image` のジョブ)で、本物を展開してスライスして確かめる |
-| AppImage の中のフォルダ構成(実行ファイルと `resources/profiles` の場所) | 同じく CI で確かめる。`bambuctl slicer fetch` は `bin/bambu-studio`(なければ `AppRun`)と `resources/profiles/BBL.json` を探す |
+| ~~AppImage の中のフォルダ構成(実行ファイルと `resources/profiles` の場所)~~ | CI で確かめた(02.09.02.65)。`AppRun`、`bin/bambu-studio` と同梱のライブラリ、`resources/profiles` |
 | ~~部分クローン(`--filter=blob:none`)で、印刷のたびに必要なファイルだけを取れるか~~ | PR 2 のテスト(`internal/gitrepo`)で確かめた。取ってくるのは、読んだファイルの中身だけ |

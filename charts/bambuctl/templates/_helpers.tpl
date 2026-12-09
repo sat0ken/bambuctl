@@ -34,7 +34,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- $_ := set $serve "data_dir" "/data" -}}
 {{- $_ := set $c "serve" $serve -}}
 {{- $slicer := $c.slicer | default dict -}}
-{{- $_ := set $slicer "path" "/slicer/current/bin/bambu-studio" -}}
+{{- $_ := set $slicer "path" "/slicer/current/AppRun" -}}
 {{- $_ := set $c "slicer" $slicer -}}
 {{- toYaml $c -}}
 {{- end -}}

@@ -119,7 +119,8 @@ jobs:
             slicer fetch -version "$SLICER_VERSION" -url "$SLICER_URL" -sha256 "$SLICER_SHA256" -dir /slicer
       - name: Libraries Bambu Studio needs
         run: |
-          docker run --rm -v "$RUNNER_TEMP/slicer:/slicer:ro" --entrypoint ldd bambuctl:test \
+          # AppRun points the library path at bin/, where the AppImage carries FFmpeg.
+          docker run --rm -v "$RUNNER_TEMP/slicer:/slicer:ro" -e LD_LIBRARY_PATH=/slicer/current/bin --entrypoint ldd bambuctl:test \
             /slicer/current/bin/bambu-studio > "$RUNNER_TEMP/ldd.txt" || true
           if grep 'not found' "$RUNNER_TEMP/ldd.txt"; then
             docker run --rm -v "$RUNNER_TEMP/slicer:/slicer:ro" --entrypoint sh bambuctl:test -c '
