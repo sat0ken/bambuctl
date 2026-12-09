@@ -218,7 +218,23 @@ printer_model: "Bambu Lab A1 mini"   # 既定値。"" にすると確認しな�
 
 GitHub の公開リポジトリを見張り、新しいコミットで増えたり変わったりしたモデルを、待ち行列に入れて順に印刷します。設計は [docs/design.md](docs/design.md) にあります。
 
-今はサーバーの本体だけで、アプリ(見張るリポジトリ)を登録する画面は次の段階で入ります。
+ブラウザの画面(`base_url`)で、アプリ(見張るリポジトリとフォルダ)の登録、プリンタと待ち行列の様子、ジョブの保留・取り消し・もう一度印刷、履歴を扱えます。スマートフォンでも使えます。
+
+### 画面のログインの準備
+
+画面には GitHub のアカウントでログインします。設定の `serve.auth.allowed_users` に書いた人だけが使えます。
+
+1. GitHub の Settings → Developer settings → OAuth Apps → New OAuth App で作ります。
+   - Homepage URL: 画面の URL(例: `http://bambuctl.lan`)
+   - Authorization callback URL: その後ろに `/auth/callback`(例: `http://bambuctl.lan/auth/callback`)
+2. できた Client ID と Client secret を、環境変数 `GITHUB_CLIENT_ID` と `GITHUB_CLIENT_SECRET` で渡します。
+3. 環境変数 `BAMBUCTL_SESSION_KEY` に 32 文字以上のランダムな文字列を渡します(`openssl rand -hex 32` など)。変えると全員がログインし直しになります。
+4. 設定の `serve.base_url` に画面の URL、`serve.auth.allowed_users` に GitHub のユーザー名を書きます。
+
+どれかが欠けていると `serve` は起動しません。スコープは要求しないので、ログインしたアカウントの非公開の情報には触れません。使えるのは公開リポジトリだけです。
+
+### 印刷のしかた
+
 
 - 見張るフォルダに `bambu.yaml` を置き、印刷するファイルと条件を書きます。
 
@@ -240,6 +256,7 @@ GitHub の公開リポジトリを見張り、新しいコミットで増えた�
 - 環境変数 `DISCORD_BOT_TOKEN` があれば、Discord の Bot として知らせ、ボタン(プレートを空けた・次を印刷、片付けた・再開、待ち行列を一時停止、保留を解除)で操作できます。設定は `config.example.yaml` の `serve` を見てください。
 
 ```bash
+export GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... BAMBUCTL_SESSION_KEY=$(openssl rand -hex 32)
 bambuctl serve -config config.yaml
 ```
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite" // pure Go: no CGO in the image
@@ -21,6 +22,9 @@ var ErrNotFound = errors.New("見つかりません")
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
+
+	mu      sync.Mutex
+	changed chan struct{} // closed and replaced on every change
 }
 
 // Open opens (creating if needed) the database at path and brings its
@@ -34,7 +38,7 @@ func Open(path string) (*Store, error) {
 	// One connection: writes are serialised and transactions see their
 	// own changes without surprises.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, now: time.Now}
+	s := &Store{db: db, now: time.Now, changed: make(chan struct{})}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("データベース %s を準備できません: %w", path, err)
@@ -47,6 +51,29 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // SetClock replaces the clock, for tests.
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
+
+// Changed returns a channel closed at the next change, for the screen.
+func (s *Store) Changed() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changed
+}
+
+func (s *Store) touch() {
+	s.mu.Lock()
+	close(s.changed)
+	s.changed = make(chan struct{})
+	s.mu.Unlock()
+}
+
+// commit commits tx and tells of the change.
+func (s *Store) commit(tx *sql.Tx) error {
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.touch()
+	return nil
+}
 
 // Ping checks that the database answers.
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
@@ -126,6 +153,13 @@ var migrations = []string{
 		plate_seq  INTEGER NOT NULL DEFAULT 0,
 		used       INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL
+	);`,
+	`CREATE TABLE sessions (
+		id         TEXT PRIMARY KEY, -- SHA-256 of the cookie's value
+		login      TEXT NOT NULL,
+		token      BLOB NOT NULL,    -- the GitHub token, encrypted by the caller
+		created_at INTEGER NOT NULL,
+		expires_at INTEGER NOT NULL
 	);`,
 }
 
@@ -240,7 +274,7 @@ func (s *Store) CreateApp(ctx context.Context, a App, sha string, baseline []Tar
 			return a, err
 		}
 	}
-	return a, tx.Commit()
+	return a, s.commit(tx)
 }
 
 // App returns one app.
@@ -293,6 +327,7 @@ func (s *Store) exec1(ctx context.Context, q string, args ...any) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.touch()
 	return nil
 }
 
@@ -454,7 +489,7 @@ func (s *Store) TakeIn(ctx context.Context, app int64, t Take) ([]Job, error) {
 	if _, err := tx.ExecContext(ctx, `UPDATE apps SET last_sha = ?, last_checked = ?, last_error = '' WHERE id = ?`, t.SHA, unix(now), app); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commit(tx); err != nil {
 		return nil, err
 	}
 	var name, url string
@@ -497,7 +532,7 @@ func (s *Store) NewJob(ctx context.Context, j Job) (Job, error) {
 	if err := addEvent(ctx, tx, j.ID, now, JobQueued, "もう一度印刷"); err != nil {
 		return j, err
 	}
-	return j, tx.Commit()
+	return j, s.commit(tx)
 }
 
 // Job returns one job.
@@ -594,7 +629,7 @@ func (s *Store) MoveJob(ctx context.Context, id int64, from []string, state, msg
 	if err := addEvent(ctx, tx, id, s.now(), state, msg); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	return true, s.commit(tx)
 }
 
 // recordStates are the print record states of a job's final states.
@@ -629,7 +664,7 @@ func (s *Store) AddEvent(ctx context.Context, job int64, kind, msg string) error
 	if err := addEvent(ctx, tx, job, s.now(), kind, msg); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commit(tx)
 }
 
 func addEvent(ctx context.Context, tx *sql.Tx, job int64, at time.Time, kind, msg string) error {
@@ -709,7 +744,7 @@ func (s *Store) UpdatePrinter(ctx context.Context, name string, f func(*PrinterS
 	if err != nil {
 		return p, err
 	}
-	return p, tx.Commit()
+	return p, s.commit(tx)
 }
 
 // ---- Discord messages ----
@@ -765,5 +800,107 @@ func (s *Store) HasMessage(ctx context.Context, kind, printer string, seq int64)
 // MessageUsed marks a message's buttons as gone.
 func (s *Store) MessageUsed(ctx context.Context, channelID, messageID string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE discord_messages SET used = 1 WHERE channel_id = ? AND message_id = ?`, channelID, messageID)
+	return err
+}
+
+// ---- screen ----
+
+// AppJobs lists an app's jobs, newest first.
+func (s *Store) AppJobs(ctx context.Context, app int64, limit int) ([]Job, error) {
+	return s.queryJobs(ctx, `WHERE j.app_id = ? ORDER BY j.id DESC LIMIT ?`, app, limit)
+}
+
+// QueueCounts counts each app's waiting jobs (queued and held).
+func (s *Store) QueueCounts(ctx context.Context) (map[int64]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT app_id, COUNT(*) FROM jobs WHERE state IN ('queued', 'held') GROUP BY app_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	n := map[int64]int{}
+	for rows.Next() {
+		var app int64
+		var c int
+		if err := rows.Scan(&app, &c); err != nil {
+			return nil, err
+		}
+		n[app] = c
+	}
+	return n, rows.Err()
+}
+
+// Record is a print record.
+type Record struct {
+	Path       string
+	Blob       string
+	Plate      int
+	State      string
+	JobID      int64
+	RecordedAt time.Time
+}
+
+// Records lists an app's print records, newest first.
+func (s *Store) Records(ctx context.Context, app int64, limit int) ([]Record, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT path, blob, plate, state, COALESCE(job_id, 0), recorded_at FROM print_records
+		WHERE app_id = ? ORDER BY recorded_at DESC, path LIMIT ?`, app, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var rs []Record
+	for rows.Next() {
+		var r Record
+		var at int64
+		if err := rows.Scan(&r.Path, &r.Blob, &r.Plate, &r.State, &r.JobID, &at); err != nil {
+			return nil, err
+		}
+		r.RecordedAt = fromUnix(at)
+		rs = append(rs, r)
+	}
+	return rs, rows.Err()
+}
+
+// ---- sessions ----
+
+// Session is a login.
+type Session struct {
+	Login     string
+	Token     []byte // as the caller stored it
+	ExpiresAt time.Time
+}
+
+// CreateSession records a login under id (a hash of the cookie's value).
+func (s *Store) CreateSession(ctx context.Context, id string, sess Session) error {
+	now := s.now()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (id, login, token, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+		id, sess.Login, sess.Token, unix(now), unix(sess.ExpiresAt))
+	if err != nil {
+		return err
+	}
+	// Expired sessions go now and then.
+	_, err = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, unix(now))
+	return err
+}
+
+// Session returns a login that has not expired, or ErrNotFound.
+func (s *Store) Session(ctx context.Context, id string) (Session, error) {
+	var sess Session
+	var exp int64
+	err := s.db.QueryRowContext(ctx, `SELECT login, token, expires_at FROM sessions WHERE id = ?`, id).Scan(&sess.Login, &sess.Token, &exp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sess, ErrNotFound
+	} else if err != nil {
+		return sess, err
+	}
+	sess.ExpiresAt = fromUnix(exp)
+	if !s.now().Before(sess.ExpiresAt) {
+		return sess, ErrNotFound
+	}
+	return sess, nil
+}
+
+// DeleteSession ends a login.
+func (s *Store) DeleteSession(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, id)
 	return err
 }

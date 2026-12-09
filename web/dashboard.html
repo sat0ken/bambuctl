@@ -1,0 +1,64 @@
+{{define "content"}}{{$csrf := .User.CSRF}}{{with .Data}}
+{{with .Printer}}
+<section class="card printer">
+  <h2>プリンタ</h2>
+  {{if not .Connected}}
+    <p class="bad">プリンタにつながっていません{{with .Error}}: {{.}}{{end}}</p>
+  {{else}}
+    <p class="big">{{stateJa .Status.GcodeState}}</p>
+    {{if .Busy}}
+      <div class="bar"><div style="width: {{.Status.Percent}}%"></div></div>
+      <p>{{.Status.Percent}}%・レイヤー {{.Status.Layer}}/{{.Status.TotalLayers}}{{if .Status.RemainingMin}}・残り {{minutes .Status.RemainingMin}}({{.ETA}}頃){{end}}</p>
+    {{end}}
+    {{with .Current}}<p>ジョブ: <a href="/jobs/{{.ID}}">{{.Path}}</a>({{jobState .State}})</p>{{end}}
+    <p><small>ノズル {{printf "%.0f" .Status.NozzleTemp}}℃・ベッド {{printf "%.0f" .Status.BedTemp}}℃{{if .Status.PrintError}}・エラーコード {{printf "%08X" .Status.PrintError}}{{end}}</small></p>
+    {{with .Status.Trays}}<ul class="trays">{{range .}}<li><span class="swatch" data-color="{{.Color}}"></span>{{trayName .ID}} {{if .Type}}{{.Type}}{{else}}<small>空</small>{{end}}</li>{{end}}</ul>{{end}}
+  {{end}}
+  <div class="queuectl">
+    {{if .Paused}}
+      <p class="warn">待ち行列は一時停止中です{{with .PauseReason}}: {{.}}{{end}}</p>
+      <form method="post" action="/printers/{{.Name}}/resume"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="primary">待ち行列を再開</button></form>
+    {{else}}
+      <form method="post" action="/printers/{{.Name}}/pause"><input type="hidden" name="csrf" value="{{$csrf}}"><button>待ち行列を一時停止</button></form>
+    {{end}}
+    {{if .WaitingPlate}}
+      <p class="warn">プレートを空けるのを待っています</p>
+      <form method="post" action="/printers/{{.Name}}/plate"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="primary">プレートを空けた・次を印刷</button></form>
+    {{end}}
+    <form method="post" action="/printers/{{.Name}}/mode" class="mode">
+      <input type="hidden" name="csrf" value="{{$csrf}}">
+      プレートのモード:
+      <button name="mode" value="auto"{{if eq .Mode "auto"}} class="on" disabled{{end}}>auto(すぐ次へ)</button>
+      <button name="mode" value="confirm"{{if eq .Mode "confirm"}} class="on" disabled{{end}}>confirm(空けたら次へ)</button>
+    </form>
+  </div>
+</section>
+{{end}}
+<section class="card">
+  <h2>待ち行列({{len .Queue}} 件)</h2>
+  {{if .Queue}}
+  <table class="stack">
+  {{range .Queue}}
+    <tr>
+      <td>{{.ID}}</td>
+      <td><span class="state s-{{.State}}">{{jobState .State}}</span></td>
+      <td><a href="/jobs/{{.ID}}">{{.Path}}</a>{{if ne .Plate 1}} <small>プレート{{.Plate}}</small>{{end}}<br><small>{{.AppName}}・{{short .CommitSHA}} {{.CommitMessage}}</small></td>
+      <td><div class="actions">
+        {{if eq .State "held"}}
+        <form method="post" action="/jobs/{{.ID}}/release"><input type="hidden" name="csrf" value="{{$csrf}}"><button>保留を解除</button></form>
+        {{else}}
+        <form method="post" action="/jobs/{{.ID}}/hold"><input type="hidden" name="csrf" value="{{$csrf}}"><button>保留</button></form>
+        {{end}}
+        <form method="post" action="/jobs/{{.ID}}/cancel" data-confirm="ジョブ {{.ID}} を取り消しますか?"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="danger">取り消し</button></form>
+      </div></td>
+    </tr>
+  {{end}}
+  </table>
+  {{else}}<p class="muted">待っているジョブはありません。</p>{{end}}
+</section>
+<section class="card">
+  <h2>最近の履歴</h2>
+  {{if .Recent}}<table class="stack">{{range .Recent}}{{template "jobrow" .}}{{end}}</table><p><a href="/history">もっと見る</a></p>
+  {{else}}<p class="muted">まだありません。</p>{{end}}
+</section>
+{{end}}{{end}}

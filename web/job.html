@@ -1,0 +1,30 @@
+{{define "content"}}{{$csrf := .User.CSRF}}{{with .Data}}{{with .Job}}
+<section class="card">
+  <h2>ジョブ {{.ID}}: {{.Path}}</h2>
+  <p><span class="state s-{{.State}}">{{jobState .State}}</span>{{with .Error}} <span class="bad">{{.}}</span>{{end}}</p>
+  <dl>
+    <dt>アプリ</dt><dd><a href="/apps/{{.AppID}}">{{.AppName}}</a></dd>
+    <dt>ファイル</dt><dd>{{.Path}}・プレート{{.Plate}}</dd>
+    <dt>コミット</dt><dd>{{with commitURL .RepoURL .CommitSHA}}<a href="{{.}}">{{end}}{{short .CommitSHA}}{{if commitURL .RepoURL .CommitSHA}}</a>{{end}} {{.CommitMessage}}{{with .CommitAuthor}}({{.}}){{end}}</dd>
+    {{with .RemoteName}}<dt>SD カード</dt><dd>{{.}}</dd>{{end}}
+    {{with options .Options}}
+    <dt>印刷条件</dt><dd>AMS {{with ams .AMS}}{{.}}{{else}}なし(外部スプール){{end}}・ベッドレベリング {{.BedLevel}}・流量キャリブレーション {{.FlowCali}}・振動補正 {{onoff .VibrationCali}}・タイムラプス {{onoff .Timelapse}}</dd>
+    {{if .Process}}<dt>プロファイル</dt><dd>{{.Machine}} / {{.Process}} / {{range $i, $f := .Filaments}}{{if $i}}, {{end}}{{$f}}{{end}}<br><small>形状だけのファイルのとき使う</small></dd>{{end}}
+    {{end}}
+    <dt>作成</dt><dd>{{clock .CreatedAt}}</dd>
+    {{if not .StartedAt.IsZero}}<dt>開始</dt><dd>{{clock .StartedAt}}</dd>{{end}}
+    {{if not .FinishedAt.IsZero}}<dt>終了</dt><dd>{{clock .FinishedAt}}</dd>{{end}}
+  </dl>
+  <div class="actions">
+    {{if eq .State "queued"}}<form method="post" action="/jobs/{{.ID}}/hold"><input type="hidden" name="csrf" value="{{$csrf}}"><button>保留</button></form>{{end}}
+    {{if eq .State "held"}}<form method="post" action="/jobs/{{.ID}}/release"><input type="hidden" name="csrf" value="{{$csrf}}"><button>保留を解除</button></form>{{end}}
+    {{if or (eq .State "queued") (eq .State "held")}}<form method="post" action="/jobs/{{.ID}}/cancel" data-confirm="ジョブ {{.ID}} を取り消しますか?"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="danger">取り消し</button></form>{{end}}
+    {{if done .State}}<form method="post" action="/jobs/{{.ID}}/reprint"><input type="hidden" name="csrf" value="{{$csrf}}"><button>もう一度印刷</button></form>{{end}}
+  </div>
+</section>
+{{end}}
+<section class="card">
+  <h2>出来事</h2>
+  <table>{{range .Events}}<tr><td><small>{{clock .At}}</small></td><td>{{jobState .Kind}}</td><td>{{.Message}}</td></tr>{{end}}</table>
+</section>
+{{end}}{{end}}

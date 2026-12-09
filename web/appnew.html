@@ -1,0 +1,44 @@
+{{define "content"}}{{$csrf := .User.CSRF}}{{with .Data}}
+<section class="card">
+  <h2>アプリの追加</h2>
+  {{with .Error}}<p class="bad">{{.}}</p>{{end}}
+  {{if not .Repo.FullName}}
+    <h3>1. リポジトリ</h3>
+    <form method="get" action="/apps/new" class="row">
+      <input name="q" value="{{.Query}}" placeholder="自分の公開リポジトリを絞り込む"> <button>絞り込む</button>
+    </form>
+    <ul class="pick">
+    {{range .Repos}}<li><a href="/apps/new?repo={{.FullName}}">{{.FullName}}</a> <small class="muted">{{.Description}}</small></li>{{else}}<li class="muted">公開リポジトリがありません。</li>{{end}}
+    </ul>
+    <form method="get" action="/apps/new" class="row">
+      <input name="repo" placeholder="ほかの人の公開リポジトリ: owner/name か URL"> <button>次へ</button>
+    </form>
+  {{else}}
+    <p>リポジトリ: <a href="{{.Repo.HTMLURL}}">{{.Repo.FullName}}</a> <a href="/apps/new"><small>変える</small></a></p>
+    {{if not .Branch}}
+      <h3>2. ブランチ</h3>
+      <ul class="pick">{{$r := .Repo}}{{range .Branches}}<li><a href="/apps/new?repo={{$r.FullName}}&amp;branch={{.}}">{{.}}</a>{{if eq . $r.DefaultBranch}} <small class="muted">既定</small>{{end}}</li>{{end}}</ul>
+    {{else}}
+      <p>ブランチ: {{.Branch}} <a href="/apps/new?repo={{.Repo.FullName}}"><small>変える</small></a></p>
+      {{if not .PathSet}}
+        <h3>3. bambu.yaml のあるフォルダ</h3>
+        <ul class="pick">{{$r := .Repo}}{{$b := .Branch}}{{range .Folders}}<li><a href="/apps/new?repo={{$r.FullName}}&amp;branch={{$b}}&amp;path={{.}}">{{folder .}}</a></li>{{end}}</ul>
+      {{else}}
+        <p>フォルダ: {{folder .Path}} <a href="/apps/new?repo={{.Repo.FullName}}&amp;branch={{.Branch}}"><small>変える</small></a></p>
+        <h3>4. 印刷対象の確認</h3>
+        <p><small class="muted">コミット {{short .SHA}} の bambu.yaml に合うもの。今あるものは印刷済みとして記録し、これからのコミットで増えたり変わったりしたものを印刷します。</small></p>
+        <table>{{range .Targets}}<tr><td>{{.Path}}</td><td>プレート{{.Plate}}</td><td><small>{{with ams .Options.AMS}}AMS {{.}}{{else}}外部スプール{{end}}</small></td></tr>{{else}}<tr><td class="muted">合うファイルはまだありません。</td></tr>{{end}}</table>
+        <form method="post" action="/apps" class="row">
+          <input type="hidden" name="csrf" value="{{$csrf}}">
+          <input type="hidden" name="repo" value="{{.Repo.FullName}}">
+          <input type="hidden" name="branch" value="{{.Branch}}">
+          <input type="hidden" name="path" value="{{.Path}}">
+          <label>アプリの名前 <input name="name" value="{{.Name}}" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,39}" required></label>
+          <button class="primary">登録する</button>
+        </form>
+        <p><small class="muted">名前は SD カードのファイル名(名前_ファイル名.gcode.3mf)に使います。英数字と . _ -、40 文字まで。</small></p>
+      {{end}}
+    {{end}}
+  {{end}}
+</section>
+{{end}}{{end}}

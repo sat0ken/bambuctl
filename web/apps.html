@@ -1,0 +1,25 @@
+{{define "content"}}{{$csrf := .User.CSRF}}{{with .Data}}
+<section class="card">
+  <h2>アプリ</h2>
+  <p><a class="button primary" href="/apps/new">アプリを追加</a> <small class="muted">{{.Interval}} ごとにリポジトリを確かめます</small></p>
+  {{if .Apps}}
+  <table class="stack">
+  {{range .Apps}}
+    <tr>
+      <td><a href="/apps/{{.ID}}">{{.Name}}</a>{{if not .Enabled}} <span class="state s-held">一時停止</span>{{end}}<br><small>{{.RepoURL}}・{{.Branch}}{{with .Path}}・{{.}}{{end}}</small>{{with .LastError}}<br><small class="bad">{{.}}</small>{{end}}</td>
+      <td><small>{{short .LastSHA}}<br>{{ago .LastChecked}}</small></td>
+      <td><small>待ち {{index $.Data.Counts .ID}} 件</small></td>
+      <td><div class="actions">
+        {{if .Enabled}}
+        <form method="post" action="/apps/{{.ID}}/check"><input type="hidden" name="csrf" value="{{$csrf}}"><button>今すぐ確かめる</button></form>
+        <form method="post" action="/apps/{{.ID}}/disable"><input type="hidden" name="csrf" value="{{$csrf}}"><button>一時停止</button></form>
+        {{else}}
+        <form method="post" action="/apps/{{.ID}}/enable"><input type="hidden" name="csrf" value="{{$csrf}}"><button>再開</button></form>
+        {{end}}
+      </div></td>
+    </tr>
+  {{end}}
+  </table>
+  {{else}}<p class="muted">まだアプリはありません。</p>{{end}}
+</section>
+{{end}}{{end}}

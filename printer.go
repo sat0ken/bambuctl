@@ -66,6 +66,46 @@ type status struct {
 	NozzleTemp   float64
 	BedTemp      float64
 	SDCard       *bool
+	Trays        []tray // AMS slots, then the external spool
+}
+
+// tray is a filament slot: an AMS slot (ID ams*4+slot) or the external
+// spool (ID 254).
+type tray struct {
+	ID    int
+	Type  string // PLA, PETG, ... "" when empty
+	Color string // RRGGBB
+}
+
+// trays reads the AMS and external spool of a report:
+// "ams": {"ams": [{"id": "0", "tray": [{"id": "0", "tray_type": "PLA", "tray_color": "FFFFFFFF"}]}]}
+// "vt_tray": {"id": "254", "tray_type": "PLA", "tray_color": "000000FF"}
+func trays(f map[string]any) []tray {
+	var ts []tray
+	read := func(id int, t map[string]any) {
+		color := str(t["tray_color"])
+		if len(color) >= 6 {
+			color = color[:6]
+		}
+		ts = append(ts, tray{ID: id, Type: str(t["tray_type"]), Color: color})
+	}
+	if ams, ok := f["ams"].(map[string]any); ok {
+		units, _ := ams["ams"].([]any)
+		for _, u := range units {
+			unit, _ := u.(map[string]any)
+			n := num(unit["id"])
+			slots, _ := unit["tray"].([]any)
+			for _, sl := range slots {
+				if t, ok := sl.(map[string]any); ok {
+					read(n*4+num(t["id"]), t)
+				}
+			}
+		}
+	}
+	if vt, ok := f["vt_tray"].(map[string]any); ok {
+		read(254, vt)
+	}
+	return ts
 }
 
 // startReply is the printer's answer to a project_file command.
@@ -229,6 +269,7 @@ func (p *printer) snapshot() (status, <-chan struct{}) {
 		NozzleTemp:   flt(f["nozzle_temper"]),
 		BedTemp:      flt(f["bed_temper"]),
 	}
+	s.Trays = trays(f)
 	if b, ok := f["sdcard"].(bool); ok {
 		s.SDCard = &b
 	}

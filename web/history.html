@@ -1,0 +1,18 @@
+{{define "content"}}{{$csrf := .User.CSRF}}
+<section class="card">
+  <h2>履歴</h2>
+  {{if .Data}}
+  <table class="stack">
+  {{range .Data}}
+    <tr>
+      <td><a href="/jobs/{{.ID}}">{{.ID}}</a></td>
+      <td><span class="state s-{{.State}}">{{jobState .State}}</span></td>
+      <td><a href="/jobs/{{.ID}}">{{.Path}}</a>{{if ne .Plate 1}} <small>プレート{{.Plate}}</small>{{end}}<br><small>{{.AppName}}・{{short .CommitSHA}} {{.CommitMessage}}{{with .Error}}<br><span class="bad">{{.}}</span>{{end}}</small></td>
+      <td><small>{{clock .FinishedAt}}</small></td>
+      <td><form method="post" action="/jobs/{{.ID}}/reprint"><input type="hidden" name="csrf" value="{{$csrf}}"><button>もう一度印刷</button></form></td>
+    </tr>
+  {{end}}
+  </table>
+  {{else}}<p class="muted">まだありません。</p>{{end}}
+</section>
+{{end}}

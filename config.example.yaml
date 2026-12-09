@@ -45,16 +45,21 @@ slicer:
 
 # bambuctl serve(リポジトリを見張って自動で印刷する)の設定。
 # 詳しくは docs/design.md を見てください。秘密の値は環境変数で渡します:
-#   BAMBU_ACCESS_CODE(プリンタ)、DISCORD_BOT_TOKEN(Discord の Bot)
+#   BAMBU_ACCESS_CODE(プリンタ)、DISCORD_BOT_TOKEN(Discord の Bot)、
+#   GITHUB_CLIENT_ID と GITHUB_CLIENT_SECRET(画面のログインに使う GitHub の OAuth App)、
+#   BAMBUCTL_SESSION_KEY(Cookie の署名とトークンの暗号化の鍵。32 文字以上。例: openssl rand -hex 32)
 serve:
-  listen: ":8080"          # /healthz と /readyz を出すアドレス           (:8080)
-  base_url: ""             # 画面の URL。Discord のリンクに使う。例: http://bambuctl.lan
+  listen: ":8080"          # 画面と /healthz・/readyz を出すアドレス      (:8080)
+  base_url: ""             # 画面の URL(必須)。GitHub のコールバックと Discord のリンクに使う
+                           #   例: http://bambuctl.lan
   data_dir: /data          # データベースと git のクローンの置き場所
                            #   (省略時はキャッシュのディレクトリの下)
   poll_interval: 5m        # リポジトリを確かめる間隔。30s 以上            (5m)
   max_jobs_per_sync: 5     # 1 回の確認でこれより多ければ保留にする        (5)
   bed_mode: auto           # auto: 終わったらすぐ次を印刷
                            # confirm: 「プレートを空けた」が押されるまで待つ (auto)
+  auth:
+    allowed_users: []      # 画面にログインしてよい GitHub のユーザー名(必須)。例: [sat0ken]
   discord:
     channel_id: ""         # 知らせを送るチャンネルの ID
     allowed_user_ids: []   # ボタンを押せる人のユーザー ID。空ならボタンなし

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -96,6 +97,12 @@ type server struct {
 	recoverWait time.Duration   // how long to wait for the printer after a restart
 	startReply  time.Duration   // how long the printer may take to answer a start
 
+	// The screen; nil when serve runs without a login (tests).
+	auth     *webAuth
+	gh       *githubClient
+	stopping chan struct{} // closed when the HTTP server shuts down
+	eventGap time.Duration // least time between two redraws
+
 	mu         sync.Mutex
 	current    *store.Job // the job being worked on
 	noticedSeq int64      // the plate wait last announced
@@ -114,6 +121,8 @@ func newServer(cfg config, sc serveConfig, st *store.Store, link *printerLink, h
 		startWait:   5 * time.Minute,
 		recoverWait: 2 * time.Minute,
 		startReply:  30 * time.Second,
+		stopping:    make(chan struct{}),
+		eventGap:    time.Second,
 	}
 }
 
@@ -156,21 +165,28 @@ func (s *server) run(ctx context.Context) {
 	wg.Wait()
 }
 
-func (s *server) handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "ok")
-	})
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if err := s.st.Ping(ctx); err != nil {
-			http.Error(w, "database: "+err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		fmt.Fprintln(w, "ok")
-	})
-	return mux
+// screenAuth reads what the screen's GitHub login needs: who may log in
+// (config), the OAuth app and the session key (environment).
+func screenAuth(sc serveConfig) (*githubClient, []byte, error) {
+	var missing []string
+	if len(sc.Auth.AllowedUsers) == 0 {
+		missing = append(missing, "serve.auth.allowed_users(ログインしてよい GitHub ユーザー)")
+	}
+	id, secret := os.Getenv("GITHUB_CLIENT_ID"), os.Getenv("GITHUB_CLIENT_SECRET")
+	if id == "" || secret == "" {
+		missing = append(missing, "環境変数 GITHUB_CLIENT_ID と GITHUB_CLIENT_SECRET(GitHub の OAuth App)")
+	}
+	key := os.Getenv("BAMBUCTL_SESSION_KEY")
+	if len(key) < 32 {
+		missing = append(missing, "環境変数 BAMBUCTL_SESSION_KEY(32 文字以上のランダムな文字列)")
+	}
+	if !strings.HasPrefix(sc.BaseURL, "http://") && !strings.HasPrefix(sc.BaseURL, "https://") {
+		missing = append(missing, "serve.base_url(画面の URL。GitHub のコールバックに使います)")
+	}
+	if len(missing) > 0 {
+		return nil, nil, fmt.Errorf("画面のログインに次が必要です:\n  %s", strings.Join(missing, "\n  "))
+	}
+	return newGitHubClient(id, secret), []byte(key), nil
 }
 
 // serveOut is where serve's log goes; Kubernetes collects stdout.
@@ -248,6 +264,11 @@ func serve(cf *connFlags, log *slog.Logger) error {
 		os.Setenv("XDG_CACHE_HOME", filepath.Join(sc.DataDir, "cache"))
 	}
 
+	gh, key, err := screenAuth(sc)
+	if err != nil {
+		return err
+	}
+
 	st, err := store.Open(filepath.Join(sc.DataDir, "bambuctl.db"))
 	if err != nil {
 		return err
@@ -259,6 +280,8 @@ func serve(cf *connFlags, log *slog.Logger) error {
 
 	link := newPrinterLink(defaultPrinter, cf.host, cf.serial, cf.code, cf.timeout, log)
 	s := newServer(cf.cfg, sc, st, link, cf.host, cf.code, log)
+	s.gh = gh
+	s.auth = newAuth(gh, st, key, sc.Auth.AllowedUsers, sc.BaseURL)
 
 	if token := os.Getenv("DISCORD_BOT_TOKEN"); token != "" {
 		if sc.Discord.ChannelID == "" {
@@ -298,9 +321,10 @@ func serve(cf *connFlags, log *slog.Logger) error {
 	}
 
 	hs := &http.Server{Addr: sc.Listen, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
+	hs.RegisterOnShutdown(func() { close(s.stopping) }) // ends the SSE streams
 	httpErr := make(chan error, 1)
 	go func() { httpErr <- hs.ListenAndServe() }()
-	log.Info("bambuctl serve を始めました", "version", buildVersion(), "listen", sc.Listen, "data", sc.DataDir, "printer", cf.host, "bed_mode", sc.BedMode)
+	log.Info("bambuctl serve を始めました", "version", buildVersion(), "listen", sc.Listen, "base_url", sc.BaseURL, "data", sc.DataDir, "printer", cf.host, "bed_mode", sc.BedMode, "allowed_users", sc.Auth.AllowedUsers)
 
 	done := make(chan struct{})
 	go func() {
