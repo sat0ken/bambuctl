@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -547,6 +548,24 @@ func TestTrays(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("tray %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+// The CSP (style-src 'self') drops style attributes and <style> blocks, so
+// the pages must not rely on them: a progress bar drawn with style="width"
+// showed full whatever the progress.
+func TestTemplatesHaveNoInlineStyle(t *testing.T) {
+	names, _ := fs.Glob(webFiles, "web/*.html")
+	if len(names) == 0 {
+		t.Fatal("no templates")
+	}
+	re := regexp.MustCompile(`(?i)\sstyle\s*=|<style[\s>]`)
+	for _, n := range names {
+		b, _ := webFiles.ReadFile(n)
+		if loc := re.FindIndex(b); loc != nil {
+			line := 1 + strings.Count(string(b[:loc[0]]), "\n")
+			t.Errorf("%s:%d: inline style is blocked by the CSP; use a class in style.css", n, line)
 		}
 	}
 }

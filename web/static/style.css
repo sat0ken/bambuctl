@@ -16,8 +16,11 @@ main { max-width: 960px; margin: 0 auto; padding: 1rem; }
 .flash { max-width: 960px; margin: 1rem auto 0; padding: .6rem 1rem; background: #ddf4ff; border: 1px solid #54aeff; border-radius: 8px; }
 .flash.bad { background: #ffebe9; border-color: #ff8182; color: var(--fg); }
 .big { font-size: 1.4rem; font-weight: 700; margin: 0; }
-.bar { height: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
-.bar div { height: 100%; background: var(--accent); }
+/* A <progress>, not a div with style="width": the CSP (style-src 'self') drops style attributes. */
+.bar { display: block; width: 100%; height: 10px; appearance: none; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.bar::-webkit-progress-bar { background: var(--bg); }
+.bar::-webkit-progress-value { background: var(--accent); }
+.bar::-moz-progress-bar { background: var(--accent); }
 .bad { color: var(--bad); } .warn { color: var(--warn); } .muted { color: var(--muted); }
 table { width: 100%; border-collapse: collapse; }
 td { padding: .45rem .4rem; border-top: 1px solid var(--line); vertical-align: top; }
