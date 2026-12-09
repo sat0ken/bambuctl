@@ -1,0 +1,19 @@
+# 画面。ホスト名は config.yaml の serve.base_url と同じにします。
+# TLS を使えるなら tls を足し、base_url も https にしてください(Cookie に Secure が付きます)。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bambuctl
+spec:
+  # ingressClassName: nginx
+  rules:
+    - host: bambuctl.lan
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: bambuctl
+                port:
+                  name: http

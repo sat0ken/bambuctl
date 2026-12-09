@@ -1,0 +1,26 @@
+# bambuctl serve の設定。項目は config.example.yaml と同じです。
+# 秘密の値(アクセスコード、トークン、鍵)は Secret「bambuctl」から環境変数で渡します。
+host: 192.168.1.50 # プリンタの IP アドレス(ルーターの DHCP の予約で固定してください)
+printer_model: Bambu Lab A1 mini
+
+slicer:
+  path: /slicer/current/bin/bambu-studio # init container が展開した Bambu Studio
+  timeout: 10m
+  # 形状だけのファイル(STL など)をスライスするときのプロファイル。bambu.yaml で変えられます。
+  machine: Bambu Lab A1 mini 0.4 nozzle
+  process: 0.20mm Standard @BBL A1M
+  filaments: [Bambu PLA Basic @BBL A1M]
+
+serve:
+  listen: ":8080"
+  base_url: http://bambuctl.lan # ingress.yaml のホスト名
+  data_dir: /data
+  poll_interval: 5m
+  max_jobs_per_sync: 5
+  bed_mode: auto
+  auth:
+    allowed_users: [] # 画面にログインしてよい GitHub のユーザー名。例: [sat0ken]
+  discord:
+    channel_id: ""
+    allowed_user_ids: []
+    mention: ""

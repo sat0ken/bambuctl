@@ -1,0 +1,7 @@
+# CI でイメージの中の本物の Bambu Studio を使って cube.stl をスライスするときの設定。
+slicer:
+  path: /slicer/current/bin/bambu-studio
+  timeout: 10m
+  machine: Bambu Lab A1 mini 0.4 nozzle
+  process: 0.20mm Standard @BBL A1M
+  filaments: [Bambu PLA Basic @BBL A1M]

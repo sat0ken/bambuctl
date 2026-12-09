@@ -442,8 +442,9 @@ flowchart TB
   link --> main(["main container: bambuctl serve"])
 ```
 
-- 処理は `bambuctl slicer fetch --version 版 --url URL --sha256 値 --dir /slicer` として Go で書き、init container は本体と同じイメージでこのコマンドを実行します。
-- 版、URL、SHA-256 は ConfigMap で決め打ちします。版を上げるときは ConfigMap を書き換え、Pod を作り直します。
+- 処理は `bambuctl slicer fetch -version 版 -url URL -sha256 値 -dir /slicer` として Go で書き、init container は本体と同じイメージでこのコマンドを実行します。このコマンドはふつうのバイナリにも入っています。
+- 展開した版のフォルダには、`bin/bambu-studio` と `resources/profiles/BBL.json` があることを確かめ、最後に展開済みの印(中身は SHA-256)を書きます。同じ版の名前で別の AppImage を指したときは、上書きせずに止まります。
+- 版、URL、SHA-256 は ConfigMap(`deploy/slicer.env` から作る)で決め打ちします。版を上げるときは `scripts/slicer-release.sh` の出力で書き換えます。ConfigMap の名前に中身のハッシュが付くので、適用すると Pod が作り直されます。
 - 展開した版は PVC に残るので、ダウンロードは版ごとに 1 回だけです。古い版は、新しい版の展開に成功したら消します。
 - AppImage の展開には FUSE は要りません(`--appimage-extract` は AppImage 自身が行う)。
 - Bambu Studio の配布物(AGPL)はイメージに入らず、各クラスタが公式のリリースから直接取ってきます。そのため、イメージは GitHub Container Registry で公開できます。
@@ -465,7 +466,7 @@ Kustomize で書きます。ArgoCD からそのまま入れられます。
 | Deployment | レプリカ 1、`strategy: Recreate`(プリンタを操作する Pod を 1 つに限る)、`nodeSelector: kubernetes.io/arch: amd64`。init container の `fetch-slicer` と main の `serve`。requests は CPU 500m / メモリ 1Gi、limits は CPU 2 / メモリ 3Gi(スライスの最中に使う) |
 | PVC | 5Gi。`/data`(SQLite、git のクローン、FTP 方式のキャッシュ)と `/slicer`(展開した Bambu Studio) |
 | ConfigMap | `config.yaml` と、Bambu Studio の版・URL・SHA-256 |
-| Secret | 13 章の環境変数。リポジトリには見本(`secret.example.yaml`)だけを置く |
+| Secret | 13 章の環境変数。リポジトリには見本(`secret.example.yaml`)だけを置き、利用者が `kubectl create secret` で作る |
 | Service / Ingress | 画面。ホスト名は利用者が決める(例: `bambuctl.lan`) |
 | プローブ | `/healthz`(プロセスが動いている)と `/readyz`(SQLite が開けた) |
 
@@ -501,7 +502,8 @@ securityContext は `runAsNonRoot`、`readOnlyRootFilesystem`、`allowPrivilegeE
 
 GitHub Actions では、これに加えて次を確かめます。
 
-- イメージを作り、init container の処理(`bambuctl slicer fetch`)で本物の Bambu Studio を展開し、見本の STL を実際にスライスする。必要なライブラリに漏れがないかを、ここで確かめる。
+- イメージを作り、init container の処理(`bambuctl slicer fetch`)で本物の Bambu Studio を展開し、見本の STL(`testdata/image/cube.stl`)を実際にスライスする。どちらもクラスタと同じく、イメージの利用者と読み取り専用のルートで動かす。必要なライブラリに漏れがないかは、`ldd` と実際のスライスで確かめる。
+- `deploy/` を Kustomize で組み立て、kubeconform で Kubernetes のスキーマに照らす。
 
 ## 17. 段階と PR
 
@@ -519,6 +521,6 @@ GitHub Actions では、これに加えて次を確かめます。
 | 項目 | 確かめ方 |
 |---|---|
 | A1 mini の報告に、印刷開始で送った `task_id` が出てくるか(7.5 の判断に使う) | 実機で `bambuctl status -v` の報告を見る。出てこなければ `subtask_name` とファイル名で判断する |
-| Bambu Studio の Ubuntu 24.04 版の AppImage を、コンテナの中で画面なしで動かすのに必要なライブラリ | PR 4 の CI で、本物を展開してスライスして確かめる |
-| AppImage の中のフォルダ構成(実行ファイルと `resources/profiles` の場所) | 同じく PR 4 の CI で確かめる |
+| Bambu Studio の Ubuntu 24.04 版の AppImage を、コンテナの中で画面なしで動かすのに必要なライブラリ | CI(`image` のジョブ)で、本物を展開してスライスして確かめる |
+| AppImage の中のフォルダ構成(実行ファイルと `resources/profiles` の場所) | 同じく CI で確かめる。`bambuctl slicer fetch` は `bin/bambu-studio`(なければ `AppRun`)と `resources/profiles/BBL.json` を探す |
 | ~~部分クローン(`--filter=blob:none`)で、印刷のたびに必要なファイルだけを取れるか~~ | PR 2 のテスト(`internal/gitrepo`)で確かめた。取ってくるのは、読んだファイルの中身だけ |

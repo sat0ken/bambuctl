@@ -1,0 +1,97 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bambuctl
+spec:
+  replicas: 1 # プリンタを操作する Pod は 1 つだけ
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {}
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: amd64 # Bambu Studio の AppImage は amd64 だけ
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Bambu Studio を公式のリリースから取ってきて /slicer に展開する。
+        # 展開済みの版は PVC に残るので、ダウンロードは版ごとに 1 回だけ。
+        - name: fetch-slicer
+          image: ghcr.io/sat0ken/bambuctl
+          args:
+            - slicer
+            - fetch
+            - -version=$(SLICER_VERSION)
+            - -url=$(SLICER_URL)
+            - -sha256=$(SLICER_SHA256)
+            - -dir=/slicer
+          envFrom:
+            - configMapRef:
+                name: bambuctl-slicer
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: state, mountPath: /slicer, subPath: slicer}
+            - {name: tmp, mountPath: /tmp}
+      containers:
+        - name: serve
+          image: ghcr.io/sat0ken/bambuctl
+          args: [serve, -config, /etc/bambuctl/config.yaml]
+          envFrom:
+            # BAMBU_ACCESS_CODE、GITHUB_CLIENT_ID、GITHUB_CLIENT_SECRET、
+            # BAMBUCTL_SESSION_KEY、DISCORD_BOT_TOKEN(なくてもよい)
+            - secretRef:
+                name: bambuctl
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+          resources:
+            # スライスの最中は CPU とメモリを多く使う
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: "2", memory: 3Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: config, mountPath: /etc/bambuctl, readOnly: true}
+            - {name: state, mountPath: /data, subPath: data}
+            - {name: state, mountPath: /slicer, subPath: slicer, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: home, mountPath: /home/bambuctl} # Bambu Studio の設定の置き場所
+      volumes:
+        - name: config
+          configMap:
+            name: bambuctl-config
+        - name: state
+          persistentVolumeClaim:
+            claimName: bambuctl
+        - name: tmp
+          emptyDir: {}
+        - name: home
+          emptyDir: {}

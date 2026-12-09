@@ -264,6 +264,42 @@ bambuctl serve -config config.yaml
 
 `serve` は、リリースの `bambuctl-serve_<版>_linux_*` か、`-tags serve` を付けてビルドしたバイナリにだけ入っています(`go install -tags serve github.com/sat0ken/bambuctl@latest`)。ふつうのバイナリには、データベースや Discord のライブラリを入れていません。
 
+### k8s で動かす
+
+`deploy/` に Kustomize のマニフェストがあります(`kubectl apply -k deploy/`、ArgoCD ならこのフォルダを指します)。イメージは `ghcr.io/sat0ken/bambuctl:<版>` です。Bambu Studio はイメージに入れず、Pod の起動時に init container が公式のリリースから取ってきて PVC に展開します(版ごとに 1 回だけ)。
+
+1. Secret「bambuctl」を作ります。入れるものは `deploy/secret.example.yaml` にあります。
+
+   ```bash
+   kubectl create namespace bambuctl
+   ```
+
+   ```bash
+   kubectl -n bambuctl create secret generic bambuctl --from-literal=BAMBU_ACCESS_CODE=12345678 --from-literal=GITHUB_CLIENT_ID=... --from-literal=GITHUB_CLIENT_SECRET=... --from-literal=BAMBUCTL_SESSION_KEY="$(openssl rand -hex 32)" --from-literal=DISCORD_BOT_TOKEN=...
+   ```
+
+2. `deploy/config.yaml` の `host`(プリンタの IP)、`serve.base_url`、`serve.auth.allowed_users`、`serve.discord` を書き換えます。
+3. `deploy/ingress.yaml` のホスト名を `base_url` に合わせます(ingress-nginx なら `ingressClassName: nginx`)。
+4. 使うイメージの版は `deploy/kustomization.yaml` の `images` で決めます。
+5. 適用します。
+
+   ```bash
+   kubectl apply -k deploy/
+   ```
+
+- Pod はレプリカ 1、amd64 のノードで、root 以外の利用者、読み取り専用のルートで動きます。PVC(5Gi)に SQLite、git のクローン、展開した Bambu Studio を置きます。
+- 取ってくる Bambu Studio(Ubuntu 24.04 版の AppImage)の版・URL・SHA-256 は `deploy/slicer.env` で決めます。版を上げるときは、次の出力で置き換えて適用し直します。SHA-256 が合わなければ Pod は起動しません。
+
+  ```bash
+  scripts/slicer-release.sh
+  ```
+
+- init container が実行するのは次のコマンドです。手元の Linux でも使えます。
+
+  ```bash
+  bambuctl slicer fetch -version 02.04.00.70 -url https://... -sha256 ... -dir /slicer
+  ```
+
 ## A1 / A1 mini の FTP について
 
 Bambu のプリンタは、FTP のデータ通路も TLS で暗号化して送るのが基本です。ところが A1 / A1 mini はファームウェアによって、暗号化したデータ通路で止まったり失敗したりし、暗号化しない通路(PROT C)なら通ることがあります(bambuddy でも同じ対処をしています)。
@@ -298,7 +334,9 @@ GitHub Actions(`.github/workflows/ci.yml`)が、プッシュとプルリクエ�
 
 コマンドだけの `bambuctl_<版>_<OS>_<CPU>` と、`serve` 入りの `bambuctl-serve_<版>_linux_<CPU>`(`-tags serve` でビルド)の 2 種類を作ります。
 
-`v` で始まるタグをプッシュすると、同じバイナリを添えた GitHub のリリースを作ります。
+CI は、`serve` のイメージ(`Dockerfile`)も作り、`deploy/slicer.env` の本物の Bambu Studio を取ってきて、`testdata/image/cube.stl` をイメージの中でスライスできるか確かめます。`deploy/` のマニフェストは kubeconform で検査します。
+
+`v` で始まるタグをプッシュすると、同じバイナリを添えた GitHub のリリースを作り、イメージを `ghcr.io/sat0ken/bambuctl:<タグ>` に置きます。初めて置いたイメージは非公開なので、クラスタから取れるように GitHub の Packages の設定で公開にするか、imagePullSecrets を設定してください。
 
 ```sh
 git tag v0.1.0
