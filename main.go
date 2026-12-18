@@ -232,6 +232,7 @@ func runPrint(args []string, start bool) error {
 	saveSliced := fs.Bool("save-sliced", cf.cfg.Slicer.Save, "スライスした場合、結果を元のファイルの隣に .gcode.3mf で保存する")
 	ftpData := fs.String("ftp-data", pc.FTPData, "FTPのデータ通路: auto(TLS→平文の順に試す) / tls / clear")
 	plate := fs.Int("plate", pc.Plate, "印刷するプレート番号")
+	bedType := fs.String("bed-type", cf.cfg.Slicer.BedType, "造形プレート(形状だけのファイルをスライスするとき): textured / smooth / supertack / cool / engineering / 3d-effect。省略時はプリンタの標準(A1 mini は textured)")
 	var job printJob
 	var ams string
 	var follow bool
@@ -257,6 +258,10 @@ func runPrint(args []string, start bool) error {
 	if *plate < 1 {
 		return fmt.Errorf("-plate(設定ファイルでは plate)は1以上です: %d", *plate)
 	}
+	if _, err := parseBedType(*bedType); err != nil {
+		return fmt.Errorf("-bed-type(設定ファイルでは slicer.bed_type): %w", err)
+	}
+	cf.cfg.Slicer.BedType = *bedType
 	if isMakerWorld(file) {
 		if file, err = fetchMakerWorld(context.Background(), file, cf.cfg, logf); err != nil {
 			return err
@@ -350,6 +355,7 @@ func runSlice(args []string) error {
 		return err
 	}
 	plate := fs.Int("plate", cf.cfg.Print.Plate, "スライスするプレート番号")
+	bedType := fs.String("bed-type", cf.cfg.Slicer.BedType, "造形プレート(形状だけのファイルをスライスするとき): textured / smooth / supertack / cool / engineering / 3d-effect。省略時はプリンタの標準(A1 mini は textured)")
 	out := fs.String("o", "", "出力ファイル(省略時は元のファイルの隣に NAME.gcode.3mf)")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -362,6 +368,10 @@ func runSlice(args []string) error {
 	if *plate < 1 {
 		return fmt.Errorf("-plate は1以上です: %d", *plate)
 	}
+	if _, err := parseBedType(*bedType); err != nil {
+		return fmt.Errorf("-bed-type(設定ファイルでは slicer.bed_type): %w", err)
+	}
+	cf.cfg.Slicer.BedType = *bedType
 	if isMakerWorld(file) {
 		if file, err = fetchMakerWorld(context.Background(), file, cf.cfg, logf); err != nil {
 			return err

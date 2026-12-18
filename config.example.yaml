@@ -40,6 +40,8 @@ slicer:
   process: 0.20mm Standard @BBL A1M       # プロセス
   filaments:                              # フィラメント。色ごとに順に
     - Bambu PLA Basic @BBL A1M
+  bed_type: ""            # 造形プレート textured / smooth / supertack / cool / engineering / 3d-effect
+                          #   "" ならプリンタの標準(A1 mini は textured)
   profiles_dir: ""        # BBL.json のあるディレクトリ。"" なら自動で探す
                           #   例: ~/.config/BambuStudio/system
 

@@ -27,6 +27,8 @@ const (
 	profMachine  = "machine"
 	profProcess  = "process"
 	profFilament = "filament"
+	// A printer's model file: its plates, among other things.
+	profMachineModel = "machine_model"
 )
 
 // The A1 mini's standard profiles, written into a new config file.
@@ -74,7 +76,7 @@ func profileDirCandidates(slicer string) []string {
 // first of the usual places that has them.
 func findProfiles(configured, slicer string) (*profileIndex, error) {
 	if configured != "" {
-		idx, err := openProfiles(configured)
+		idx, err := openProfiles(expandHome(configured))
 		if err != nil {
 			return nil, fmt.Errorf("設定ファイルの slicer.profiles_dir: %w", err)
 		}
@@ -101,7 +103,7 @@ func openProfiles(dir string) (*profileIndex, error) {
 		return nil, fmt.Errorf("%s を読めません: %w", filepath.Join(dir, "BBL.json"), err)
 	}
 	idx := &profileIndex{dir: dir, paths: map[string]map[string]string{}}
-	for _, typ := range []string{profMachine, profProcess, profFilament} {
+	for _, typ := range []string{profMachine, profProcess, profFilament, profMachineModel} {
 		var entries []struct {
 			Name    string `json:"name"`
 			SubPath string `json:"sub_path"`
@@ -131,7 +133,7 @@ func (idx *profileIndex) load(typ, ref string) (map[string]any, error) {
 		err error
 	)
 	if strings.HasSuffix(strings.ToLower(ref), ".json") {
-		p, err = readProfile(ref)
+		p, err = readProfile(expandHome(ref))
 		if err == nil && p["from"] == nil {
 			p["from"] = "User" // the command line refuses a profile without it
 		}
@@ -279,6 +281,8 @@ type sliceProfiles struct {
 	Machine   map[string]any
 	Process   map[string]any
 	Filaments []map[string]any
+	BedType   string // the build plate, also in Process as curr_bed_type
+	BedWhy    string // why that plate
 }
 
 // loadSliceProfiles resolves the profiles named in the config file and
@@ -335,6 +339,24 @@ func loadSliceProfiles(cfg config, slicer string) (*sliceProfiles, error) {
 			return nil, err
 		}
 	}
+
+	// The plate: asked for, else the one a user's process preset names.
+	want, err := parseBedType(sc.BedType)
+	if err != nil {
+		return nil, fmt.Errorf("slicer.bed_type: %w", err)
+	}
+	if want == "" {
+		if want, err = parseBedType(str(sp.Process["curr_bed_type"])); err != nil {
+			return nil, fmt.Errorf("slicer.process の curr_bed_type: %w", err)
+		}
+	}
+	if sp.BedType, sp.BedWhy, err = chooseBedType(want, idx.printerBeds(sp.Machine), sp.Filaments); err != nil {
+		return nil, err
+	}
+	if want != "" && sc.BedType == "" {
+		sp.BedWhy = "slicer.process で指定"
+	}
+	sp.Process["curr_bed_type"] = sp.BedType
 	return sp, nil
 }
 
@@ -399,5 +421,5 @@ func (sp *sliceProfiles) describe() string {
 	for _, p := range sp.Filaments {
 		f = append(f, str(p["name"]))
 	}
-	return fmt.Sprintf("プリンタ %s / プロセス %s / フィラメント %s", str(sp.Machine["name"]), str(sp.Process["name"]), strings.Join(f, ", "))
+	return fmt.Sprintf("プリンタ %s / プロセス %s / フィラメント %s / プレート %s(%s)", str(sp.Machine["name"]), str(sp.Process["name"]), strings.Join(f, ", "), sp.BedType, sp.BedWhy)
 }

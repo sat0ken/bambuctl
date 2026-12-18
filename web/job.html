@@ -9,7 +9,7 @@
     {{with .RemoteName}}<dt>SD カード</dt><dd>{{.}}</dd>{{end}}
     {{with options .Options}}
     <dt>印刷条件</dt><dd>AMS {{with ams .AMS}}{{.}}{{else}}なし(外部スプール){{end}}・ベッドレベリング {{.BedLevel}}・流量キャリブレーション {{.FlowCali}}・振動補正 {{onoff .VibrationCali}}・タイムラプス {{onoff .Timelapse}}</dd>
-    {{if .Process}}<dt>プロファイル</dt><dd>{{.Machine}} / {{.Process}} / {{range $i, $f := .Filaments}}{{if $i}}, {{end}}{{$f}}{{end}}<br><small>形状だけのファイルのとき使う</small></dd>{{end}}
+    {{if .Process}}<dt>プロファイル</dt><dd>{{.Machine}} / {{.Process}} / {{range $i, $f := .Filaments}}{{if $i}}, {{end}}{{$f}}{{end}}{{with .BedType}} / プレート {{.}}{{end}}<br><small>形状だけのファイルのとき使う</small></dd>{{end}}
     {{end}}
     <dt>作成</dt><dd>{{clock .CreatedAt}}</dd>
     {{if not .StartedAt.IsZero}}<dt>開始</dt><dd>{{clock .StartedAt}}</dd>{{end}}
