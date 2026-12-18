@@ -16,11 +16,13 @@ defaults:
 prints:
   - file: case/top.3mf
     plates: [1, 2]
+    bed_type: smooth
     ams: [0, 2]
   - file: parts/*.stl
     timelapse: false
   - file: parts/clip.stl
     process: never used
+    bed_type: cool # never used
   - file: "*.gcode.3mf"
 `))
 	if err != nil {
@@ -49,11 +51,14 @@ prints:
 		t.Fatalf("targets = %v, want %s", got, want)
 	}
 	top, clip := ts[0].Options, ts[2].Options
+	if top.BedType != "smooth" {
+		t.Errorf("top bed_type = %q", top.BedType)
+	}
 	if ts[1].Plate != 2 || len(top.AMS) != 2 || top.AMS[1] != 2 || !top.Timelapse || top.Process != "0.12mm Fine @BBL A1M" || top.Machine != "M" {
 		t.Errorf("top options = %+v", top)
 	}
 	// The first matching entry wins; the config file fills the rest.
-	if clip.Timelapse || clip.Process != "0.12mm Fine @BBL A1M" || len(clip.AMS) != 1 || clip.BedLevel != "auto" || clip.Filaments[0] != "F" {
+	if clip.Timelapse || clip.BedType != "" || clip.Process != "0.12mm Fine @BBL A1M" || len(clip.AMS) != 1 || clip.BedLevel != "auto" || clip.Filaments[0] != "F" {
 		t.Errorf("clip options = %+v", clip)
 	}
 	back, err := decodeJobOptions(clip.encode())
@@ -61,7 +66,7 @@ prints:
 		t.Errorf("options round trip = %+v, %v", back, err)
 	}
 	applied := back.apply(cfg)
-	if applied.Slicer.Process != "0.12mm Fine @BBL A1M" || applied.Print.AMS[0] != 1 {
+	if applied.Slicer.Process != "0.12mm Fine @BBL A1M" || applied.Print.AMS[0] != 1 || applied.Slicer.BedType != "" {
 		t.Errorf("apply = %+v", applied)
 	}
 
@@ -91,6 +96,7 @@ func TestManifestErrors(t *testing.T) {
 		{"version: 1\nprints: [{file: a.3mf, bed_level: maybe}]", "auto / on / off"},
 		{"version: 1\ndefaults: {flow_cali: x}\nprints: [{file: a.3mf}]", "defaults.flow_cali"},
 		{"version: 1\nprints: [{file: a.3mf, ams: [99]}]", "AMS"},
+		{"version: 1\nprints: [{file: a.stl, bed_type: glass}]", "bed_type"},
 	} {
 		_, err := parseManifest([]byte(c.yaml))
 		if err == nil || !strings.Contains(err.Error(), c.want) {

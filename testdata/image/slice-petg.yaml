@@ -1,0 +1,8 @@
+# slice.yaml と同じで、フィラメントが PETG のもの。PETG は Cool Plate に
+# 対応していないので、造形プレートを選べていないとスライスに失敗する。
+slicer:
+  path: /slicer/current/AppRun
+  timeout: 10m
+  machine: Bambu Lab A1 mini 0.4 nozzle
+  process: 0.20mm Standard @BBL A1M
+  filaments: [Generic PETG @BBL A1M]

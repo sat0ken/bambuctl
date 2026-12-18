@@ -136,9 +136,10 @@ bambuctl pause / resume / stop             # 一時停止・再開・中止
 | `-wait` | false | 終わるまで進捗を表示 |
 | `-timeout` | 30s | 通信のタイムアウト |
 | `-save-sliced` | false | スライスした場合、結果を元のファイルの隣に `.gcode.3mf` で残す(設定ファイルでは `slicer.save`) |
+| `-bed-type` | プリンタの標準 | 形状だけのファイルをスライスするときの造形プレート(設定ファイルでは `slicer.bed_type`)。下の「造形プレート」を参照 |
 | `-config` | 上記の場所 | 設定ファイル |
 
-「既定値」は設定ファイルに書かなかったときの値です。`-name`、`-timeout`、`-config` 以外は設定ファイルの `print:` に書けます(キー名は `bed_level` のようにハイフンをアンダースコアにしたもの)。
+「既定値」は設定ファイルに書かなかったときの値です。`-name`、`-timeout`、`-config`、`-save-sliced`、`-bed-type` 以外は設定ファイルの `print:` に書けます(キー名は `bed_level` のようにハイフンをアンダースコアにしたもの)。
 
 オプションはファイル名の前でも後ろでもかまいません。
 
@@ -186,6 +187,36 @@ bambuctl slice cover.3mf                  # cover.gcode.3mf ができる
 - `slicer` にプロファイルが書かれていなければ、スライスせずにエラーにします。`bambuctl config` で作った設定ファイルには、A1 mini の標準のプロファイルが書いてあります。
 - プリンタのプロファイルの機種が `printer_model` と違うとき、プロセスやフィラメントがそのプリンタ用でないときは、スライスしません。
 - 部品はプレート 1 枚に自動で並べます(`-plate` は 1 だけです)。向きは変えません。
+- プロファイルのファイルの場所は、`~/` で始めて書けます。
+
+#### 造形プレート
+
+形状だけのファイルには、どの造形プレートに印刷するかも入っていません。bambuctl は、次の順でプレートを決めてスライスします。プレートによって、ベッドの温度と、そのフィラメントを使えるかどうかが変わります。
+
+1. `-bed-type`、または設定ファイルの `slicer.bed_type`
+2. `slicer.process` に書いたユーザープリセットが指定しているプレート(`curr_bed_type`)
+3. プリンタの標準のプレート(A1 mini は Textured PEI Plate)
+4. 3 のプレートに対応していないフィラメントがあれば、プリンタとフィラメントの両方で使える最初のプレート
+
+```yaml
+slicer:
+  bed_type: smooth    # textured / smooth / supertack / cool / engineering / 3d-effect。"" ならプリンタの標準
+```
+
+| 書き方 | Bambu Studio での名前 |
+|---|---|
+| `textured` | Textured PEI Plate |
+| `smooth` | Smooth PEI Plate / High Temp Plate |
+| `supertack` | Bambu Cool Plate SuperTack |
+| `cool` | Cool Plate |
+| `engineering` | Engineering Plate |
+| `3d-effect` | 3D Effect Plate |
+
+- Bambu Studio での名前(`High Temp Plate` など)も、そのまま書けます。
+- プリンタに付けているプレートと合わせてください。違うプレートを選ぶと、ベッドの温度がそのプレート用になります。
+- プリンタが対応していないプレート(A1 mini の Cool Plate など)や、フィラメントが対応していないプレート(PETG の Cool Plate など)を指定すると、使えるプレートを表示して止まります。どちらも、Bambu Studio のプロファイル(フィラメントのプレートごとの温度が 0 のもの、プリンタの機種のファイルの `not_support_bed_type`)で判断します。
+- プロジェクト(Bambu Studio で保存した 3MF)は、プロジェクトに保存されたプレートでスライスします。`bed_type` は使いません。
+- v0.1.2 までは、形状だけのファイルを Bambu Studio のコマンドラインの既定の Cool Plate 用にスライスしていました。そのため、A1 mini で PLA を印刷するとベッドが 35℃ になり、PETG はスライスできませんでした。
 
 ### Linux で Bambu Studio がクラッシュするとき
 

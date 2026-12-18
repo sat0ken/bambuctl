@@ -134,13 +134,20 @@ jobs:
       - name: Slice a model with the real Bambu Studio
         run: |
           mkdir -p "$RUNNER_TEMP/out" && chmod 777 "$RUNNER_TEMP/out"
-          docker run --rm --read-only --tmpfs /tmp:exec,mode=1777 --tmpfs /home/bambuctl:mode=1777 \
-            -v "$RUNNER_TEMP/slicer:/slicer:ro" -v "$PWD/testdata/image:/work:ro" -v "$RUNNER_TEMP/out:/out" \
-            bambuctl:test slice -config /work/slice.yaml -o /out/cube.gcode.3mf /work/cube.stl
-          unzip -l "$RUNNER_TEMP/out/cube.gcode.3mf"
-          unzip -p "$RUNNER_TEMP/out/cube.gcode.3mf" Metadata/plate_1.gcode > "$RUNNER_TEMP/plate_1.gcode"
-          echo "$(grep -c '^G1 ' "$RUNNER_TEMP/plate_1.gcode") moves"
-          grep -q '^G1 ' "$RUNNER_TEMP/plate_1.gcode"
+          # PLA and PETG, each on the A1 mini's own textured PEI plate with
+          # the filament's bed temperature for it (not the Cool Plate's).
+          for c in "slice PLA 65" "slice-petg PETG 70"; do
+            set -- $c
+            docker run --rm --read-only --tmpfs /tmp:exec,mode=1777 --tmpfs /home/bambuctl:mode=1777 \
+              -v "$RUNNER_TEMP/slicer:/slicer:ro" -v "$PWD/testdata/image:/work:ro" -v "$RUNNER_TEMP/out:/out" \
+              bambuctl:test slice -config "/work/$1.yaml" -o "/out/cube-$2.gcode.3mf" /work/cube.stl
+            unzip -l "$RUNNER_TEMP/out/cube-$2.gcode.3mf"
+            unzip -p "$RUNNER_TEMP/out/cube-$2.gcode.3mf" Metadata/plate_1.gcode > "$RUNNER_TEMP/plate_1.gcode"
+            echo "$2: $(grep -c '^G1 ' "$RUNNER_TEMP/plate_1.gcode") moves; $(grep -m1 '^;curr_bed_type=' "$RUNNER_TEMP/plate_1.gcode"); $(grep -m1 '^M190 ' "$RUNNER_TEMP/plate_1.gcode")"
+            grep -q '^G1 ' "$RUNNER_TEMP/plate_1.gcode"
+            grep -q '^;curr_bed_type=Textured PEI Plate$' "$RUNNER_TEMP/plate_1.gcode"
+            grep -q "^M190 S$3[^0-9]" "$RUNNER_TEMP/plate_1.gcode"
+          done
       - name: Push to GitHub Container Registry
         if: github.ref_type == 'tag'
         run: |

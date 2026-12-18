@@ -37,6 +37,14 @@ var testProfiles = map[string]map[string]map[string]any{
 			"from": "system", "instantiation": "true", "printer_model": "Bambu Lab X1 Carbon",
 		},
 	},
+	// The A1 mini's model file: it comes with a textured PEI plate and
+	// takes no Cool Plate. The X1 Carbon has none here.
+	profMachineModel: {
+		"Bambu Lab A1 mini": {
+			"type": "machine_model", "name": "Bambu Lab A1 mini", "default_bed_type": "Textured PEI Plate",
+			"not_support_bed_type": "Cool Plate;Engineering Plate;3D Effect Plate",
+		},
+	},
 	profProcess: {
 		"fdm_process_common": {
 			"type": "process", "name": "fdm_process_common", "from": "system", "instantiation": "false",
@@ -62,6 +70,20 @@ var testProfiles = map[string]map[string]map[string]any{
 		"Bambu PLA Basic @base": {
 			"type": "filament", "name": "Bambu PLA Basic @base", "from": "system", "instantiation": "false",
 			"filament_id": "GFA00", "filament_type": []any{"PLA"}, "nozzle_temperature": []any{"220"},
+			"cool_plate_temp": []any{"35"}, "textured_plate_temp": []any{"65"}, "hot_plate_temp": []any{"60"},
+			"eng_plate_temp": []any{"55"}, "supertack_plate_temp": []any{"45"}, "effect_plate_temp": []any{"55"},
+		},
+		// PETG does not stick to the Cool Plate: its temperature there is 0.
+		"Generic PETG @base": {
+			"type": "filament", "name": "Generic PETG @base", "from": "system", "instantiation": "false",
+			"filament_id": "GFG99", "filament_type": []any{"PETG"},
+			"cool_plate_temp": []any{"0"}, "textured_plate_temp": []any{"70"}, "hot_plate_temp": []any{"70"},
+			"eng_plate_temp": []any{"70"}, "supertack_plate_temp": []any{"70"}, "effect_plate_temp": []any{"70"},
+		},
+		"Generic PETG @BBL A1M": {
+			"type": "filament", "name": "Generic PETG @BBL A1M", "inherits": "Generic PETG @base",
+			"from": "system", "instantiation": "true",
+			"compatible_printers": []any{"Bambu Lab A1 mini 0.4 nozzle"},
 		},
 		"Bambu PLA Basic @BBL A1M": {
 			"type": "filament", "name": "Bambu PLA Basic @BBL A1M", "inherits": "Bambu PLA Basic @base",
@@ -260,6 +282,10 @@ func TestPrintSTLWithProfiles(t *testing.T) {
 	}
 	if len(f) != 1 || f[0]["filament_id"] != "GFA00" {
 		t.Errorf("filament profiles given to the slicer: %v", f)
+	}
+	// Not the command line's Cool Plate, which the A1 mini does not take.
+	if p["curr_bed_type"] != "Textured PEI Plate" {
+		t.Errorf("curr_bed_type = %v", p["curr_bed_type"])
 	}
 	if cmd := lastProjectFile(t, broker); cmd["subtask_name"] != "bracket" {
 		t.Errorf("subtask_name %v", cmd["subtask_name"])

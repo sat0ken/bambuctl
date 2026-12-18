@@ -34,6 +34,7 @@ type printOptions struct {
 	Machine       *string   `yaml:"machine"`
 	Process       *string   `yaml:"process"`
 	Filaments     *[]string `yaml:"filaments"`
+	BedType       *string   `yaml:"bed_type"`
 }
 
 type printEntry struct {
@@ -53,6 +54,7 @@ type jobOptions struct {
 	Machine       string   `json:"machine,omitempty"`
 	Process       string   `json:"process,omitempty"`
 	Filaments     []string `json:"filaments,omitempty"`
+	BedType       string   `json:"bed_type,omitempty"`
 }
 
 func (o jobOptions) encode() string {
@@ -146,6 +148,11 @@ func (o printOptions) check(where string) error {
 			return fmt.Errorf("%s: %s.%s は auto / on / off のどれかです: %q", manifestName, where, v.name, *v.val)
 		}
 	}
+	if o.BedType != nil {
+		if _, err := parseBedType(*o.BedType); err != nil {
+			return fmt.Errorf("%s: %s.bed_type: %w", manifestName, where, err)
+		}
+	}
 	return nil
 }
 
@@ -206,6 +213,7 @@ func resolveOptions(e, d printOptions, cfg config) jobOptions {
 		Machine:       cfg.Slicer.Machine,
 		Process:       cfg.Slicer.Process,
 		Filaments:     cfg.Slicer.Filaments,
+		BedType:       cfg.Slicer.BedType,
 	}
 	for _, src := range []printOptions{d, e} { // the entry wins
 		if src.AMS != nil {
@@ -232,6 +240,9 @@ func resolveOptions(e, d printOptions, cfg config) jobOptions {
 		if src.Filaments != nil {
 			o.Filaments = *src.Filaments
 		}
+		if src.BedType != nil {
+			o.BedType = *src.BedType
+		}
 	}
 	return o
 }
@@ -246,5 +257,6 @@ func (o jobOptions) apply(cfg config) config {
 	cfg.Slicer.Machine = o.Machine
 	cfg.Slicer.Process = o.Process
 	cfg.Slicer.Filaments = o.Filaments
+	cfg.Slicer.BedType = o.BedType
 	return cfg
 }

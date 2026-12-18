@@ -41,6 +41,9 @@ type sliceConfig struct {
 	Machine   string   `yaml:"machine"`
 	Process   string   `yaml:"process"`
 	Filaments []string `yaml:"filaments"`
+	// BedType is the build plate (curr_bed_type, or a short name such as
+	// textured); empty: the printer's own, if the filaments can use it.
+	BedType string `yaml:"bed_type"`
 	// ProfilesDir holds BBL.json; empty: look in the usual places.
 	ProfilesDir string `yaml:"profiles_dir"`
 }
@@ -213,10 +216,18 @@ func sliceProject(ctx context.Context, slicer, input string, plate int, dir stri
 		if strings.Contains(out.String(), "OSMesa") {
 			err = fmt.Errorf("%w\n%s", err, osmesaHint)
 		}
+		if strings.Contains(out.String(), "does not support filament") {
+			err = fmt.Errorf("%w\n%s", err, bedTypeHint)
+		}
 		return "", err
 	}
 	return output, nil
 }
+
+// bedTypeHint explains a plate the filament cannot be used on. bambuctl
+// picks a plate for a file with shapes only, so this is a project's own.
+const bedTypeHint = "ヒント: 造形プレートとフィラメントが合いません。プロジェクト(.3mf)なら、Bambu Studio でプレートの種類を変えて保存し直してください。" +
+	"形状だけのファイルなら、設定ファイルの slicer.bed_type か -bed-type でプレートを指定できます(textured、smooth など)"
 
 // osmesaHint explains a crash while drawing the plate thumbnails. On Linux
 // the Bambu Studio command line draws them with OSMesa, off screen, when the

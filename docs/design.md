@@ -124,7 +124,7 @@ prints:
 | `prints[].plates` | 印刷するプレート | `[1]` |
 | `prints[].ams` | AMS の割り当て(`print.ams` と同じ書き方) | 外部スプール |
 | `prints[].bed_level` / `flow_cali` / `vibration_cali` / `timelapse` | 印刷時の設定(`print` の同名の項目と同じ) | サーバーの設定ファイルの値 |
-| `prints[].machine` / `process` / `filaments` | 形状だけのファイルをスライスするプロファイル(`slicer` の同名の項目と同じ) | サーバーの設定ファイルの値 |
+| `prints[].machine` / `process` / `filaments` / `bed_type` | 形状だけのファイルをスライスするプロファイルと造形プレート(`slicer` の同名の項目と同じ) | サーバーの設定ファイルの値 |
 
 値は、項目に書いた値、`defaults`、サーバーの設定ファイル(`config.yaml`)の順に選びます。
 
